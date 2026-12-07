@@ -1,0 +1,61 @@
+{% from "macros/pagination.html" import pagination %}
+<section lang="pt-BR">
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h1 class="h2 mb-0">Ocorrências</h1>
+    {% if request.state.access_identity.role == 'operator' %}
+    <a class="btn btn-primary" href="{{ path_for(request, 'web-occurrences-new') }}{% if filters.shipment_id %}?shipment_id={{ filters.shipment_id|urlencode }}{% endif %}">Abrir ocorrência</a>
+    {% endif %}
+  </div>
+
+  <form class="card card-body shadow-sm mb-3" method="get" action="{{ path_for(request, 'web-occurrences-list') }}">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label" for="occurrence-status">Estado</label>
+        <select class="form-select" id="occurrence-status" name="status">
+          <option value="">Todos</option>
+          {% for value, label in statuses.items() %}
+          <option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="assignee-id">ID do responsável</label>
+        <input class="form-control" id="assignee-id" name="assignee_id" value="{{ filters.assignee_id }}" maxlength="36">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="shipment-id">ID da remessa</label>
+        <input class="form-control" id="shipment-id" name="shipment_id" value="{{ filters.shipment_id }}" maxlength="36">
+      </div>
+      <div class="col-md-3 d-flex gap-2">
+        <button class="btn btn-outline-primary" type="submit">Filtrar</button>
+        <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Limpar</a>
+      </div>
+    </div>
+  </form>
+
+  <div class="card shadow-sm mb-3">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead><tr><th>Motivo</th><th>Estado</th><th>Responsável</th><th>Remessa</th><th>Atualização</th></tr></thead>
+        <tbody>
+          {% for occurrence in occurrences %}
+          <tr>
+            <td><a href="{{ path_for(request, 'web-occurrence-detail', occurrence_id=occurrence.id) }}">{{ occurrence.reason }}</a></td>
+            <td>{{ statuses[occurrence.status] }}</td>
+            <td>
+              {% if occurrence.assignee_id %}
+              <a title="{{ occurrence.assignee_id }}" href="{{ path_for(request, 'web-occurrences-list') }}?assignee_id={{ occurrence.assignee_id }}">{{ names.get(occurrence.assignee_id, occurrence.assignee_id) }}</a>
+              {% else %}Sem responsável{% endif %}
+            </td>
+            <td><a href="{{ path_for(request, 'web-shipment-detail', shipment_id=occurrence.shipment_id) }}"><code>{{ occurrence.shipment_id }}</code></a></td>
+            <td>{{ occurrence.updated_at|display }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="empty-state">Nenhuma ocorrência encontrada.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {{ pagination(pager) }}
+</section>

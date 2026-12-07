@@ -1,0 +1,14 @@
+<section lang="pt-BR">
+  <h1 class="h2 mb-3">Resultado indisponível</h1>
+  <div class="alert alert-warning" role="alert">
+    O sistema ficou indisponível durante o envio. Você pode repetir a mesma operação.
+  </div>
+  <form method="post" action="{{ action_path }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for field, value in values.items() %}
+    <input type="hidden" name="{{ field }}" value="{{ value }}">
+    {% endfor %}
+    <button class="btn btn-primary" type="submit">Repetir operação</button>
+    <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Consultar ocorrências</a>
+  </form>
+</section>

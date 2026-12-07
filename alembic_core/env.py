@@ -17,6 +17,7 @@ from fulfillflow.core import (
 )
 from fulfillflow.db.base import Base
 from fulfillflow.db.session import postgres_connect_args
+from fulfillflow.occurrences import models as occurrence_models  # noqa: F401
 from fulfillflow.orders import models as order_models  # noqa: F401
 from fulfillflow.shipments import models as shipment_models  # noqa: F401
 from fulfillflow.shipments import receipt_models  # noqa: F401

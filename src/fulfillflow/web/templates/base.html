@@ -36,6 +36,8 @@
               href="{{ path_for(request, 'web-orders-list') }}">Orders</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'shipments' %} active{% endif %}"
               href="{{ path_for(request, 'web-shipments-list') }}">Shipments</a></li>
+          <li class="nav-item"><a class="nav-link{% if section == 'occurrences' %} active{% endif %}"
+              href="{{ path_for(request, 'web-occurrences-list') }}" lang="pt-BR">Ocorrências</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'inbox' %} active{% endif %}"
               href="{{ path_for(request, 'web-inbox-list') }}">Inbox</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'notifications' %} active{% endif %}"
