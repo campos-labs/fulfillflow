@@ -1,0 +1,78 @@
+{% from "macros/forms.html" import field_errors, validation_summary %}
+{% from "macros/pagination.html" import pagination %}
+<section lang="pt-BR">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+    <div>
+      <h1 class="h2 mb-1">{{ occurrence.reason }}</h1>
+      <span class="badge text-bg-secondary">{{ statuses[occurrence.status] }}</span>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Ocorrências</a>
+  </div>
+  <dl class="card card-body detail-grid shadow-sm mb-3">
+    <dt>Descrição inicial</dt><dd>{{ occurrence.description or '—' }}</dd>
+    <dt>Responsável</dt>
+    <dd>{{ names.get(occurrence.assignee_id, occurrence.assignee_id)|display if occurrence.assignee_id else 'Sem responsável' }}</dd>
+    <dt>Remessa</dt>
+    <dd><a href="{{ path_for(request, 'web-shipment-detail', shipment_id=occurrence.shipment_id) }}"><code>{{ occurrence.shipment_id }}</code></a></dd>
+    <dt>Pedido</dt>
+    <dd><a href="{{ path_for(request, 'web-order-detail', order_id=occurrence.order_id) }}"><code>{{ occurrence.order_id }}</code></a></dd>
+    <dt>Aberta em</dt><dd>{{ occurrence.created_at|display }}</dd>
+    <dt>Última atualização</dt><dd>{{ occurrence.updated_at|display }}</dd>
+  </dl>
+
+  {{ validation_summary(errors, request_id) }}
+  {% if forms %}
+  <div class="row g-3 mb-4">
+    {% set actions = {
+      'assume': ('Assumir atendimento', none, 'btn-primary'),
+      'notes': ('Registrar providência', 'Providência', 'btn-primary'),
+      'close': ('Encerrar ocorrência', 'Justificativa', 'btn-outline-secondary')
+    } %}
+    {% for action, values in forms.items() %}
+    {% set label, field_label, button_class = actions[action] %}
+    <div class="col-md-6">
+      <form class="card card-body shadow-sm h-100" method="post" data-occurrence-action="{{ action }}" action="{{ path_for(request, 'web-occurrence-action', occurrence_id=occurrence.id, action=action) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_id" value="{{ values.operation_id }}">
+        <input type="hidden" name="expected_version" value="{{ values.expected_version }}">
+        {% if action == submitted_action %}
+        {{ field_errors(errors, 'operation_id') }}
+        {{ field_errors(errors, 'expected_version') }}
+        {% endif %}
+        {% if field_label %}
+        <label class="form-label" for="content-{{ action }}">{{ field_label }}</label>
+        <textarea class="form-control mb-2" id="content-{{ action }}" name="content" rows="3" maxlength="2000" aria-describedby="help-{{ action }}" required>{{ values.get('content', '') }}</textarea>
+        <p id="help-{{ action }}" class="form-text mt-0">
+          {% if action == 'notes' %}
+          A providência é opcional. Use Registrar providência para adicioná-la ao histórico.
+          {% else %}
+          Informe o motivo do encerramento. A justificativa será registrada no histórico.
+          {% endif %}
+        </p>
+        {% if action == submitted_action %}{{ field_errors(errors, 'content') }}{% endif %}
+        {% endif %}
+        <button class="btn {{ button_class }} align-self-start mt-auto" type="submit">{{ label }}</button>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <h2 class="h4">Histórico do atendimento</h2>
+  <ol class="list-group shadow-sm mb-3">
+    {% for entry in history %}
+    <li class="list-group-item">
+      <div class="d-flex flex-wrap justify-content-between gap-1">
+        <strong>{{ history_actions[entry.action] }}</strong>
+        <time datetime="{{ entry.occurred_at.isoformat() }}">{{ entry.occurred_at|display }}</time>
+      </div>
+      <div>{{ entry.executor or names.get(entry.actor_id, entry.actor_id)|display }}</div>
+      {% if entry.previous_assignee_id %}
+      <p class="small mb-1">Responsável anterior {{ names.get(entry.previous_assignee_id, entry.previous_assignee_id) }}. Novo responsável {{ names.get(entry.assignee_id, entry.assignee_id) }}.</p>
+      {% endif %}
+      {% if entry.content %}<p class="mb-0 mt-1 text-break">{{ entry.content }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {{ pagination(pager) }}
+</section>

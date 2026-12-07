@@ -51,6 +51,14 @@ class ShipmentRepository:
         model = await self._session.scalar(statement)
         return _to_entity(model) if model is not None else None
 
+    async def order_ids(self, shipment_ids: set[UUID]) -> dict[UUID, UUID]:
+        rows = await self._session.execute(
+            select(ShipmentModel.id, ShipmentModel.order_id).where(
+                ShipmentModel.id.in_(shipment_ids)
+            )
+        )
+        return {shipment_id: order_id for shipment_id, order_id in rows}
+
     async def get_by_carrier_tracking_code(
         self,
         carrier_id: UUID,

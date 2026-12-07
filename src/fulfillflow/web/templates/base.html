@@ -18,6 +18,7 @@
           src="{{ path_for(request, 'web-static', path='vendor/bootstrap-5.3.8.bundle.min.js') }}"
           integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI"></script>
   <script defer src="{{ path_for(request, 'web-static', path='observation-v13.js') }}"></script>
+  <script defer src="{{ path_for(request, 'web-static', path='occurrence-forms.js') }}"></script>
 </head>
 <body class="bg-body-tertiary" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
   <nav class="navbar navbar-expand-lg bg-dark navbar-dark shadow-sm" aria-label="Operational navigation">
@@ -36,6 +37,8 @@
               href="{{ path_for(request, 'web-orders-list') }}">Orders</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'shipments' %} active{% endif %}"
               href="{{ path_for(request, 'web-shipments-list') }}">Shipments</a></li>
+          <li class="nav-item"><a class="nav-link{% if section == 'occurrences' %} active{% endif %}"
+              href="{{ path_for(request, 'web-occurrences-list') }}" lang="pt-BR">Ocorrências</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'inbox' %} active{% endif %}"
               href="{{ path_for(request, 'web-inbox-list') }}">Inbox</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'notifications' %} active{% endif %}"

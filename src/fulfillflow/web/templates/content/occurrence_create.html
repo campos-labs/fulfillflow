@@ -1,0 +1,29 @@
+{% from "macros/forms.html" import field_errors, validation_summary %}
+<section lang="pt-BR">
+  <h1 class="h2 mb-3">Abrir ocorrência</h1>
+  {{ validation_summary(errors, request_id) }}
+  {{ field_errors(errors, 'operation_id') }}
+  <form class="card card-body shadow-sm" method="post" action="{{ path_for(request, 'web-occurrences-create') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_id" value="{{ values.operation_id }}">
+    <div class="mb-3">
+      <label class="form-label" for="shipment-id">ID da remessa</label>
+      <input class="form-control" id="shipment-id" name="shipment_id" value="{{ values.shipment_id }}" maxlength="36" required>
+      {{ field_errors(errors, 'shipment_id') }}
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="reason">Motivo</label>
+      <input class="form-control" id="reason" name="reason" value="{{ values.reason }}" maxlength="255" required>
+      {{ field_errors(errors, 'reason') }}
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="description">Descrição</label>
+      <textarea class="form-control" id="description" name="description" rows="3" maxlength="2000">{{ values.description }}</textarea>
+      {{ field_errors(errors, 'description') }}
+    </div>
+    <div class="d-flex gap-2">
+      <button class="btn btn-primary" type="submit">Abrir ocorrência</button>
+      <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Voltar</a>
+    </div>
+  </form>
+</section>
