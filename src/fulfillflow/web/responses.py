@@ -18,7 +18,9 @@ _FLASH_MESSAGES = {
     "shipment-created": "Shipment created.",
     "shipment-cancelled": "Shipment cancelled.",
     "occurrence-created": "Ocorrência aberta.",
-    "occurrence-updated": "Atendimento atualizado.",
+    "occurrence-assumed": "Atendimento assumido.",
+    "occurrence-note-recorded": "Providência registrada.",
+    "occurrence-closed": "Ocorrência encerrada.",
 }
 
 _CONTENT_SECURITY_POLICY = "; ".join(

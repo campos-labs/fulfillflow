@@ -9,7 +9,7 @@
     <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Ocorrências</a>
   </div>
   <dl class="card card-body detail-grid shadow-sm mb-3">
-    <dt>Descrição</dt><dd>{{ occurrence.description or '—' }}</dd>
+    <dt>Descrição inicial</dt><dd>{{ occurrence.description or '—' }}</dd>
     <dt>Responsável</dt>
     <dd>{{ names.get(occurrence.assignee_id, occurrence.assignee_id)|display if occurrence.assignee_id else 'Sem responsável' }}</dd>
     <dt>Remessa</dt>
@@ -31,7 +31,7 @@
     {% for action, values in forms.items() %}
     {% set label, field_label, button_class = actions[action] %}
     <div class="col-md-6">
-      <form class="card card-body shadow-sm h-100" method="post" action="{{ path_for(request, 'web-occurrence-action', occurrence_id=occurrence.id, action=action) }}">
+      <form class="card card-body shadow-sm h-100" method="post" data-occurrence-action="{{ action }}" action="{{ path_for(request, 'web-occurrence-action', occurrence_id=occurrence.id, action=action) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="operation_id" value="{{ values.operation_id }}">
         <input type="hidden" name="expected_version" value="{{ values.expected_version }}">
@@ -41,7 +41,14 @@
         {% endif %}
         {% if field_label %}
         <label class="form-label" for="content-{{ action }}">{{ field_label }}</label>
-        <textarea class="form-control mb-2" id="content-{{ action }}" name="content" rows="3" maxlength="2000" required>{{ values.get('content', '') }}</textarea>
+        <textarea class="form-control mb-2" id="content-{{ action }}" name="content" rows="3" maxlength="2000" aria-describedby="help-{{ action }}" required>{{ values.get('content', '') }}</textarea>
+        <p id="help-{{ action }}" class="form-text mt-0">
+          {% if action == 'notes' %}
+          A providência é opcional. Use Registrar providência para adicioná-la ao histórico.
+          {% else %}
+          Informe o motivo do encerramento. A justificativa será registrada no histórico.
+          {% endif %}
+        </p>
         {% if action == submitted_action %}{{ field_errors(errors, 'content') }}{% endif %}
         {% endif %}
         <button class="btn {{ button_class }} align-self-start mt-auto" type="submit">{{ label }}</button>

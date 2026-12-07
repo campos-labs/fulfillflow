@@ -207,7 +207,11 @@ async def apply_action(
     return redirect_with_flash(
         request,
         "web-occurrence-detail",
-        flash="occurrence-updated",
+        flash={
+            "assume": "occurrence-assumed",
+            "notes": "occurrence-note-recorded",
+            "close": "occurrence-closed",
+        }[action],
         path_params={"occurrence_id": occurrence_id},
     )
 
