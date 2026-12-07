@@ -269,3 +269,69 @@ async def test_reassignment_preserves_history_after_responsible_loses_access(
     assert reassignment.previous_assignee_id == actors[0]
     assert reassignment.assignee_id == items[3].actor_id == actors[1]
     assert reassignment.content == "End of authorization"
+
+
+async def test_note_replay_after_reassignment_preserves_current_owner(
+    postgres_database, fixed_clock, scenario
+):
+    actors, tokens, shipment_id = scenario
+    occurrence = await _new_occurrence(postgres_database, fixed_clock, tokens[0], shipment_id)
+    async with postgres_database.session() as session:
+        assigned = await change_occurrence(
+            session,
+            fixed_clock,
+            tokens[0],
+            occurrence.id,
+            "assume",
+            OccurrenceChange(operation_id=uuid4(), expected_version=occurrence.version),
+        )
+        note = OccurrenceChange(
+            operation_id=uuid4(), expected_version=assigned.version, content="Confirmed address"
+        )
+        original = await change_occurrence(
+            session, fixed_clock, tokens[0], occurrence.id, "notes", note
+        )
+        reassigned = await reassign_occurrence(
+            session,
+            fixed_clock,
+            occurrence.id,
+            OccurrenceChange(
+                operation_id=uuid4(), expected_version=original.version, content="Shift change"
+            ),
+            assignee_id=actors[1],
+            executor="administrator",
+        )
+        baseline = await list_history(session, occurrence.id)
+
+    fresh_note = OccurrenceChange(
+        operation_id=uuid4(), expected_version=reassigned.version, content="Another note"
+    )
+    async with postgres_database.session() as retry_session:
+        assert (
+            await change_occurrence(
+                retry_session, fixed_clock, tokens[0], occurrence.id, "notes", note
+            )
+            == original
+        )
+        with pytest.raises(ServiceProblemError) as conflict:
+            await change_occurrence(
+                retry_session,
+                fixed_clock,
+                tokens[0],
+                occurrence.id,
+                "notes",
+                note.model_copy(update={"content": "Different address"}),
+            )
+        assert conflict.value.status_code == 409
+        assert conflict.value.code == "OCCURRENCE_OPERATION_CONFLICT"
+        with pytest.raises(OperationForbiddenError):
+            await change_occurrence(
+                retry_session, fixed_clock, tokens[0], occurrence.id, "notes", fresh_note
+            )
+
+    async with postgres_database.session() as observer:
+        assert await get_occurrence(observer, occurrence.id) == reassigned
+        assert reassigned.assignee_id == actors[1]
+        assert reassigned.version == original.version + 1
+        assert await list_history(observer, occurrence.id) == baseline
+        assert await observer.scalar(select(func.count()).select_from(receipts)) == 4

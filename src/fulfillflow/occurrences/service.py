@@ -240,11 +240,11 @@ async def change_occurrence(
         replay = await _claim(
             session, actor_key, command.operation_id, entry, occurrence_id, command
         )
+        if replay is not None:
+            return replay
         row = await occurrence_row(session, occurrence_id, lock=True)
         if action != "assume" and not is_responsible(row.assignee_id, actor.user_id):
             raise OperationForbiddenError()
-        if replay is not None:
-            return replay
         _require_version(row.version, command.expected_version)
         status = OccurrenceStatus(row.status)
         if action not in operator_actions(status, row.assignee_id, actor.user_id):

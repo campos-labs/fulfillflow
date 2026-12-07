@@ -121,7 +121,7 @@ jobs:
               ("tests.integration.test_access", 7),
               ("tests.ui.test_access", 4),
               ("tests.api.test_occurrence_api", 1),
-              ("tests.integration.test_occurrences", 5),
+              ("tests.integration.test_occurrences", 6),
               ("tests.ui.test_occurrence_ui", 1),
               ("test_message_transport", 21),
               ("test_notification_transport", 8),
