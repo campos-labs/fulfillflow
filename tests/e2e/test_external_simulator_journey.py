@@ -19,7 +19,7 @@ from urllib.request import Request
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
-from httpx import AsyncClient, HTTPError
+from httpx import AsyncClient, HTTPError, HTTPStatusError
 from scripts import simulate_carrier_events as simulator
 from scripts.prepare_demo_v13 import prepare
 from sqlalchemy import update
@@ -262,6 +262,16 @@ async def test_viewer_resumes_accepted_event_after_operator_session_expires(
     async with _live_application(
         postgres_settings, postgres_tracking_settings, postgres_notifications_settings
     ) as base_url:
+        # An empty demo forces a real write, even though the first lookup is allowed.
+        reader = await asyncio.to_thread(browser_login, base_url, "viewer", credentials["viewer"])
+        await asyncio.to_thread(save_session, jar, base_url, reader)
+        reader_headers = await asyncio.to_thread(session_headers, jar, base_url)
+        async with AsyncClient(base_url=base_url, headers=reader_headers) as client:
+            with pytest.raises(HTTPStatusError) as denied_write:
+                await prepare(client)
+            assert denied_write.value.request.method == "POST"
+            assert denied_write.value.response.status_code == 403
+
         operator = await asyncio.to_thread(
             browser_login, base_url, "operator", credentials["operator"]
         )

@@ -1048,6 +1048,24 @@ def test_observation_access_failure_preserves_admission_and_stops(status, phase)
     assert "private response" not in output[-1]
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_observe_only_stops_on_access_failure(monkeypatch, capsys, status):
+    identifier = "96a52dd4-ebc7-4c3b-9264-0793415d41aa"
+    requests = []
+
+    def opener(request, *, timeout):
+        requests.append((request.get_method(), request.selector))
+        raise HTTPError(request.full_url, status, "private", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(simulator, "_open_without_redirects", opener)
+    assert simulator.main(["--observe-only", identifier]) == 1
+    assert requests == [("GET", f"/api/v1/carrier-events/{identifier}")]
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["inbox_event_id"] == identifier
+    assert denied["http_status"] == status
+    assert ("resume_command" in denied) == (status == 401)
+
+
 def test_observe_only_ignores_send_environment_and_emits_terminal_result(monkeypatch, capsys):
     identifier = "96a52dd4-ebc7-4c3b-9264-0793415d41aa"
     monkeypatch.setenv("FULFILLFLOW_CARRIER", "carrier-beta")

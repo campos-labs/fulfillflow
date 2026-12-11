@@ -108,6 +108,13 @@ uv run python scripts/login_operator.py --username operator --credentials-file "
 uv run python scripts/prepare_demo_v13.py --base-url http://localhost:8000
 ```
 
+Se o arquivo estiver ausente ou inválido, ou o preparo retornar HTTP 401,
+repita o login de `operator` na mesma origem. Para HTTP 403, confira o papel
+e o token CSRF da sessão. Se a resposta de um POST se perder, confira o pedido
+`V13-FUNCTIONAL-DEMO-0001` e as remessas antes de executar o preparo novamente.
+O preparo consulta as chaves existentes a cada execução e interrompe a tentativa
+quando o resultado de uma escrita é incerto.
+
 APIs JSON e HTMX enviam o token de `GET /auth/session` em `X-CSRF-Token`.
 Formulários incluem o campo `csrf_token`. O simulador envia webhooks sem cookies,
 com HMAC; somente as consultas de conclusão usam `FULFILLFLOW_SESSION_FILE`.
@@ -543,7 +550,19 @@ ausentes são explicitamente ignoradas e não constituem validação completa.
 O E2E sobe as três APIs em portas TCP distintas e chama o webhook público
 por processo externo. Os testes limpam apenas os bancos dedicados informados.
 
+O Keycloak da demonstração e o dos testes publicam a mesma porta `18880`.
+Se a demonstração estiver ativa, use o mesmo PowerShell da subida local e pare
+esse projeto antes de iniciar os testes. O comando preserva os volumes.
+
 ```powershell
+docker compose -p fulfillflow-v2-dev -f compose.yaml -f compose.identity.yaml stop
+```
+
+Use as variáveis de identidade da [subida local](#subida-local-com-docker-compose)
+e reserve também a porta `19800` para o callback do navegador.
+
+```powershell
+$env:TEST_IDENTITY_CREDENTIALS = "$identityRoot/credentials.json"
 docker compose -p fulfillflow-v2-tests -f compose.test.yaml -f compose.identity.yaml up -d --wait
 docker exec --user rabbitmq fulfillflow-v2-tests-broker-1 rabbitmqctl import_definitions /etc/rabbitmq/v13-definitions.json
 $env:TEST_DATABASE_URL = "postgresql+psycopg://fulfillflow_core:v11-isolated-core-test@127.0.0.1:18541/fulfillflow_core"
@@ -555,9 +574,16 @@ $env:TEST_V12_RABBITMQ_CONTAINER = 'fulfillflow-v2-tests-broker-1'
 $env:TEST_LEGACY_DATABASE_URL = "postgresql+psycopg://fulfillflow_legacy:v11-isolated-legacy-test@127.0.0.1:18541/fulfillflow_legacy"
 ```
 
-O teste estrutural histórico cria e remove seu próprio container Docker, sem
-Locust ou campanha. Após os gates, remova somente a infraestrutura dedicada:
-`docker compose -p fulfillflow-v2-tests -f compose.test.yaml down --volumes`.
+Aguarde a [descoberta OIDC](http://localhost:18880/realms/fulfillflow/.well-known/openid-configuration)
+responder antes de executar a regressão. Ela expira a sessão após o primeiro
+aceite e verifica um único envio. Na demonstração manual, o cenário `valid`
+completo envia quatro eventos.
+
+```powershell
+uv run pytest tests/e2e/test_external_simulator_journey.py -k viewer_resumes -q
+```
+
+Para executar as demais verificações, mantenha o ambiente de testes ativo.
 
 ```powershell
 uv sync --frozen --all-groups
@@ -572,6 +598,14 @@ uv run ruff format --check .
 uv run mypy
 uv run lint-imports
 docker compose -p fulfillflow-v2-dev config --quiet
+```
+
+Depois dos testes, pare o projeto isolado. Para retomar a demonstração já
+preparada, execute também o segundo comando e aguarde a descoberta OIDC.
+
+```powershell
+docker compose -p fulfillflow-v2-tests -f compose.test.yaml -f compose.identity.yaml stop
+docker compose -p fulfillflow-v2-dev -f compose.yaml -f compose.identity.yaml up -d --wait
 ```
 
 A v1.3 usa `1301_core`, `1203_tracking` e `1301_notifications`, com metadados e
