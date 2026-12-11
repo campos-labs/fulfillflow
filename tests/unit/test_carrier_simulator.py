@@ -1009,3 +1009,73 @@ def test_unexpected_admission_response_is_not_business_completion_or_rejection(s
         emit=output.append,
     )
     assert json.loads(output[0])["phase"] == phase
+
+
+@pytest.mark.parametrize(
+    "status,phase",
+    [(401, "observation_authentication_required"), (403, "observation_forbidden")],
+)
+def test_observation_access_failure_preserves_admission_and_stops(status, phase):
+    identifier = "96a52dd4-ebc7-4c3b-9264-0793415d41aa"
+    location = f"/api/v1/carrier-events/{identifier}"
+    plan = simulator.build_scenario(
+        _config(simulator.CARRIER_ALPHA, simulator.SCENARIO_VALID),
+        signed_timestamp=SIGNED_TIMESTAMP,
+    )
+    methods = []
+    output = []
+
+    def opener(request, *, timeout):
+        methods.append(request.get_method())
+        if methods == ["POST"]:
+            response = FakeResponse(202, {"inbox_event_id": identifier})
+            response.headers = {"Location": location}
+            return response
+        assert request.selector == location
+        raise HTTPError(request.full_url, status, "private response", {}, io.BytesIO(b"{}"))
+
+    assert not simulator.run_scenario(plan, timeout=1, opener=opener, emit=output.append)
+    assert methods == ["POST", "GET"]
+    admitted, denied = map(json.loads, output)
+    assert admitted["inbox_event_id"] == denied["inbox_event_id"] == identifier
+    assert denied["phase"] == phase
+    assert denied["admission"] == "accepted"
+    assert denied["http_status"] == status
+    if status == 401:
+        assert f"--observe-only {identifier}" in denied["resume_command"]
+    else:
+        assert "resume_command" not in denied
+    assert "private response" not in output[-1]
+
+
+def test_observe_only_ignores_send_environment_and_emits_terminal_result(monkeypatch, capsys):
+    identifier = "96a52dd4-ebc7-4c3b-9264-0793415d41aa"
+    monkeypatch.setenv("FULFILLFLOW_CARRIER", "carrier-beta")
+    monkeypatch.setenv("FULFILLFLOW_SCENARIO", "valid")
+    monkeypatch.delenv("CARRIER_BETA_WEBHOOK_SECRET", raising=False)
+
+    def opener(request, *, timeout):
+        assert request.get_method() == "GET"
+        assert request.full_url == f"http://localhost:8000/api/v1/carrier-events/{identifier}"
+        return FakeResponse(
+            200,
+            {
+                "id": identifier,
+                "status": "PROCESSED",
+                "result": {"result": "APPLIED", "current_status": "POSTED"},
+            },
+        )
+
+    monkeypatch.setattr(simulator, "_open_without_redirects", opener)
+    assert (
+        simulator.main(["--base-url", "http://localhost:8000", "--observe-only", identifier]) == 0
+    )
+    observed = json.loads(capsys.readouterr().out)
+    assert observed == {
+        "phase": "completed",
+        "http_status": 200,
+        "inbox_event_id": identifier,
+        "result": "APPLIED",
+        "current_status": "POSTED",
+        "success": True,
+    }
