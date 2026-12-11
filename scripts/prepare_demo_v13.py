@@ -25,11 +25,25 @@ RECIPIENT = {
 }
 
 
+class PreparationError(Exception):
+    """Safe diagnostic for the CLI, independent of response bodies."""
+
+
 async def prepare(client: httpx.AsyncClient) -> dict[str, Any]:
     """Resume creation using fixed public keys; reject conflicting existing records."""
 
     async def request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
-        response = await client.request(method, path, **kwargs)
+        uncertain = (
+            "POST outcome uncertain. Check existing records before running preparation again."
+        )
+        try:
+            response = await client.request(method, path, **kwargs)
+        except httpx.RequestError as exc:
+            if method == "POST":
+                raise PreparationError(uncertain) from exc
+            raise
+        if method == "POST" and (response.is_server_error or response.status_code == 408):
+            raise PreparationError(uncertain)
         response.raise_for_status()
         return dict(response.json())
 
@@ -69,9 +83,13 @@ async def prepare(client: httpx.AsyncClient) -> dict[str, Any]:
 
 async def _run(base_url: str) -> dict[str, Any]:
     cookie_file = os.environ.get("FULFILLFLOW_SESSION_FILE")
+    login = "Run scripts/login_operator.py as operator and set FULFILLFLOW_SESSION_FILE."
     if not cookie_file:
-        raise ValueError("FULFILLFLOW_SESSION_FILE requires an explicit browser login")
-    headers = session_headers(Path(cookie_file), base_url)
+        raise PreparationError(login)
+    try:
+        headers = session_headers(Path(cookie_file), base_url)
+    except (OSError, ValueError) as exc:
+        raise PreparationError(f"Session file unavailable or invalid. {login}") from exc
     async with httpx.AsyncClient(base_url=base_url, timeout=30, headers=headers) as client:
         return await prepare(client)
 
@@ -82,7 +100,18 @@ def main() -> int:
     arguments = parser.parse_args()
     try:
         result = asyncio.run(_run(arguments.base_url))
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
+    except PreparationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        hint = {
+            401: "Run scripts/login_operator.py again as operator.",
+            403: "Check the operator role and CSRF token.",
+        }.get(status, "Check the application and existing demo records.")
+        print(f"Functional preparation failed (HTTP {status}). {hint}", file=sys.stderr)
+        return 1
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         # Neither credentials nor the peer's unsanitized response are printed.
         print(f"Functional preparation failed ({type(exc).__name__}).", file=sys.stderr)
         return 1

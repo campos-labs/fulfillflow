@@ -108,6 +108,13 @@ uv run python scripts/login_operator.py --username operator --credentials-file "
 uv run python scripts/prepare_demo_v13.py --base-url http://localhost:8000
 ```
 
+Se o arquivo estiver ausente ou inválido, ou o preparo retornar HTTP 401,
+repita o login de `operator` na mesma origem. Para HTTP 403, confira o papel
+e o token CSRF da sessão. Se a resposta de um POST se perder, confira o pedido
+`V13-FUNCTIONAL-DEMO-0001` e as remessas antes de executar o preparo novamente.
+O preparo consulta as chaves existentes a cada execução e interrompe a tentativa
+quando o resultado de uma escrita é incerto.
+
 APIs JSON e HTMX enviam o token de `GET /auth/session` em `X-CSRF-Token`.
 Formulários incluem o campo `csrf_token`. O simulador envia webhooks sem cookies,
 com HMAC; somente as consultas de conclusão usam `FULFILLFLOW_SESSION_FILE`.
@@ -286,9 +293,14 @@ A tela do inbox consulta a cada segundo por até 30 segundos por observação.
 Falhas de consulta preservam a aceitação e exibem aviso; **Check again** inicia
 outra observação sem reenviar o evento. Conclusão/rejeição encerram as consultas,
 e o resultado aplicado oferece link para a timeline. Prazo esgotado não é rejeição.
-O simulador emite fases `accepted`, `completed`, `rejected`, `observation_failed`
-e `observation_expired`; falhas de admissão/cliente usam `failed` (503 não é
-rejeição de negócio). Seu prazo é configurável por `--completion-timeout-seconds`.
+O simulador registra `accepted`, `completed` ou `rejected` conforme o resultado.
+Falhas de admissão usam `failed`, com `admission=uncertain` quando o resultado
+é incerto. Durante a consulta, `observation_failed` sinaliza uma falha e
+`observation_expired` indica que o prazo de observação terminou. HTTP 401 e 403
+interrompem a consulta com `observation_authentication_required` e
+`observation_forbidden`, respectivamente.
+O [modo de somente consulta](#retomar-a-consulta-de-um-evento-aceito) permite
+acompanhar o mesmo evento pelo `inbox_event_id`.
 
 O GET expõe `result`, `tracking_event_id`, `completed_at` e progresso local:
 `QUEUED`, `AWAITING_RESULT`, `COMPLETED` ou `BLOCKED_LOCAL`.
@@ -371,30 +383,40 @@ versão e integridade e são servidos somente pela própria aplicação.
 
 ## Simulador externo de Carriers
 
-O modo padrão do simulador é assíncrono: imprime admissão separada da conclusão,
-consulta o Location no mesmo origin e aguarda até 30 s por evento
-(`--completion-timeout-seconds`). `RESULT_NOT_OBSERVED` significa timeout de
-observação; não prova perda nem rejeição. `--mode synchronous` permite usar a
-referência congelada v1.1. O modo assíncrono não adapta o loadgen histórico.
+O simulador roda no terminal. A página **Simulator** (`/simulator`) reúne os
+comandos de preparo, envio e retomada. Com o Compose saudável, siga a
+[subida local](#subida-local-com-docker-compose) para habilitar `operator` e
+`viewer`, obter a sessão do operador no navegador e preparar as duas remessas.
+Execute o simulador na mesma sessão do PowerShell, com
+`FULFILLFLOW_SESSION_FILE` apontando para o arquivo protegido. Use a mesma
+origem nos comandos de login, preparo e consulta. Na configuração local, ela
+é `http://localhost:8000`.
 
-O painel `/simulator` apenas documenta o uso. A execução real ocorre em processo
-externo por `scripts/simulate_carrier_events.py`, que usa somente a biblioteca
-padrão para chamar o webhook HTTP público. Antes da execução, crie normalmente
-um Order confirmado e uma Shipment e use o `tracking_code` dessa Shipment.
-
-O secret nunca é aceito como argumento. O Carrier selecionado lê exclusivamente
-`CARRIER_ALPHA_WEBHOOK_SECRET` ou `CARRIER_BETA_WEBHOOK_SECRET`; o valor deve ser
-o mesmo configurado na aplicação que receberá o evento. Exemplo seguro para o
-Compose local:
+Defina `CARRIER_ALPHA_WEBHOOK_SECRET` ou `CARRIER_BETA_WEBHOOK_SECRET` no ambiente
+do terminal com o valor local da transportadora escolhida. O comando usa HMAC
+no envio e a sessão no polling. Substitua o valor abaixo pelo secret local e
+use o código informado no preparo:
 
 ```powershell
 $env:CARRIER_ALPHA_WEBHOOK_SECRET = "<mesmo-secret-local-da-aplicacao>"
 uv run python scripts/simulate_carrier_events.py `
   --base-url http://localhost:8000 `
   --carrier carrier-alpha `
-  --tracking-code ALPHA000001 `
+  --tracking-code V13ALPHA0001 `
   --scenario valid
 ```
+
+Para Beta, use `--carrier carrier-beta`, `--tracking-code V13BETA0001` e o
+secret de Beta. Use uma remessa pendente para demonstrar o cenário `valid`.
+Repetir o preparo recupera as mesmas remessas com os estados já gravados.
+
+`accepted` registra o HTTP 202 e o `inbox_event_id`. A consulta valida o
+`Location` e aguarda o resultado do Tracking por até 30 s por evento,
+ajustáveis com `--completion-timeout-seconds`. `completed` indica que o
+resultado foi observado. Para uma transição `APPLIED`, abra o evento no **Inbox**
+e selecione **Check notification progress** para verificar a simulação
+`SIMULATED` vinculada ao mesmo `tracking_event_id`.
+`--mode synchronous` permite usar a referência congelada v1.1.
 
 Os cinco cenários existem para `carrier-alpha` e `carrier-beta`:
 
@@ -415,6 +437,29 @@ exit code diferente de zero. `--seed`, `--event-id-prefix` e `--start-at` tornam
 determinísticos os IDs e a sequência de payloads; o timestamp HMAC continua usando
 o relógio atual para respeitar a janela anti-replay. `--timeout-seconds` limita a
 espera; sem prefixo explícito e sem seed, IDs únicos são gerados para o uso manual.
+
+### Retomar a consulta de um evento aceito
+
+Guarde o `inbox_event_id` da linha `accepted`. Se a sessão expirar ou for
+revogada (HTTP 401), faça novo login explícito. HTTP 403 indica falta de
+permissão para consultar. Um prazo esgotado (`RESULT_NOT_OBSERVED`) indica que
+o simulador deixou de observar antes de obter o resultado terminal. Em cada
+caso, o último estado conhecido é o aceite.
+
+Depois de obter uma sessão autorizada, acompanhe apenas o evento aceito.
+O `viewer` tem permissão de leitura e pode assumir a consulta:
+
+```powershell
+$inboxEventId = Read-Host 'inbox_event_id da linha accepted'
+uv run python scripts/login_operator.py --base-url http://localhost:8000 --username viewer --credentials-file "$identityRoot/credentials.json" --output $env:FULFILLFLOW_SESSION_FILE
+uv run python scripts/simulate_carrier_events.py --base-url http://localhost:8000 --observe-only $inboxEventId
+```
+
+O modo usa apenas GET para esse ID. Cenário, código de rastreio, CSRF e secret
+HMAC são dispensáveis. A consulta não envia as etapas restantes do cenário.
+Se a resposta ao POST original se perder antes de receber o 202, procure o
+`event_id` informado na [tela do inbox](http://localhost:8000/carrier-events)
+para investigar o resultado antes de decidir sobre um novo envio.
 
 Para encerrar e remover o volume local deste projeto:
 
@@ -505,7 +550,19 @@ ausentes são explicitamente ignoradas e não constituem validação completa.
 O E2E sobe as três APIs em portas TCP distintas e chama o webhook público
 por processo externo. Os testes limpam apenas os bancos dedicados informados.
 
+O Keycloak da demonstração e o dos testes publicam a mesma porta `18880`.
+Se a demonstração estiver ativa, use o mesmo PowerShell da subida local e pare
+esse projeto antes de iniciar os testes. O comando preserva os volumes.
+
 ```powershell
+docker compose -p fulfillflow-v2-dev -f compose.yaml -f compose.identity.yaml stop
+```
+
+Use as variáveis de identidade da [subida local](#subida-local-com-docker-compose)
+e reserve também a porta `19800` para o callback do navegador.
+
+```powershell
+$env:TEST_IDENTITY_CREDENTIALS = "$identityRoot/credentials.json"
 docker compose -p fulfillflow-v2-tests -f compose.test.yaml -f compose.identity.yaml up -d --wait
 docker exec --user rabbitmq fulfillflow-v2-tests-broker-1 rabbitmqctl import_definitions /etc/rabbitmq/v13-definitions.json
 $env:TEST_DATABASE_URL = "postgresql+psycopg://fulfillflow_core:v11-isolated-core-test@127.0.0.1:18541/fulfillflow_core"
@@ -517,9 +574,16 @@ $env:TEST_V12_RABBITMQ_CONTAINER = 'fulfillflow-v2-tests-broker-1'
 $env:TEST_LEGACY_DATABASE_URL = "postgresql+psycopg://fulfillflow_legacy:v11-isolated-legacy-test@127.0.0.1:18541/fulfillflow_legacy"
 ```
 
-O teste estrutural histórico cria e remove seu próprio container Docker, sem
-Locust ou campanha. Após os gates, remova somente a infraestrutura dedicada:
-`docker compose -p fulfillflow-v2-tests -f compose.test.yaml down --volumes`.
+Aguarde a [descoberta OIDC](http://localhost:18880/realms/fulfillflow/.well-known/openid-configuration)
+responder antes de executar a regressão. Ela expira a sessão após o primeiro
+aceite e verifica um único envio. Na demonstração manual, o cenário `valid`
+completo envia quatro eventos.
+
+```powershell
+uv run pytest tests/e2e/test_external_simulator_journey.py -k viewer_resumes -q
+```
+
+Para executar as demais verificações, mantenha o ambiente de testes ativo.
 
 ```powershell
 uv sync --frozen --all-groups
@@ -534,6 +598,14 @@ uv run ruff format --check .
 uv run mypy
 uv run lint-imports
 docker compose -p fulfillflow-v2-dev config --quiet
+```
+
+Depois dos testes, pare o projeto isolado. Para retomar a demonstração já
+preparada, execute também o segundo comando e aguarde a descoberta OIDC.
+
+```powershell
+docker compose -p fulfillflow-v2-tests -f compose.test.yaml -f compose.identity.yaml stop
+docker compose -p fulfillflow-v2-dev -f compose.yaml -f compose.identity.yaml up -d --wait
 ```
 
 A v1.3 usa `1301_core`, `1203_tracking` e `1301_notifications`, com metadados e

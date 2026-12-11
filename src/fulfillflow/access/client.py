@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -40,6 +41,12 @@ def save_session(path: Path, base_url: str, result: dict[str, Any]) -> None:
 
 def session_headers(path: Path, base_url: str) -> dict[str, str]:
     record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or not isinstance(record.get("origin"), str):
+        raise ValueError("Invalid session record")
+    for field in ("cookie", "csrf_token"):
+        value = record.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise ValueError("Invalid session credentials")
     expected, actual = urlsplit(record["origin"]), urlsplit(base_url)
     if (expected.scheme, expected.netloc) != (actual.scheme, actual.netloc):
         raise ValueError("Session belongs to another application origin")
