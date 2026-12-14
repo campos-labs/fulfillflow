@@ -5,8 +5,7 @@ assíncrono e notificações simuladas. A arquitetura-alvo da **v2.0** acrescent
 central autenticada de ocorrências e está definida no [DESIGN](DESIGN.md).
 
 A linha v2.0 integra acesso OIDC, permissões locais e sessões persistidas às
-operações existentes. Ocorrências pertencem às próximas issues do
-[milestone v2.0](https://github.com/campos-labs/fulfillflow/milestones).
+operações logísticas e ao atendimento de ocorrências.
 [RELEASE_PLAN](RELEASE_PLAN.md), tags e evidências 1.x permanecem históricos.
 A infraestrutura possui [repositório próprio](https://github.com/campos-labs/fulfillflow-infra).
 
@@ -30,6 +29,30 @@ atomicamente. Não há escritor local ou fallback no Core. Backlog e falhas
 controladas do novo publicador não impedem `tracking.result`; processo, banco,
 broker e recursos compartilhados ainda têm falhas comuns. Simulação idempotente
 no banco não demonstra exactly-once em um provedor externo.
+
+## Atendimento de ocorrências
+
+Entre como `operator`, abra uma remessa e selecione **Abrir ocorrência**. Informe
+o motivo, assuma o atendimento, registre uma providência e encerre com
+justificativa. O histórico identifica cada ação. Em **Ocorrências**, filtre por
+estado, responsável ou remessa. A conta `viewer` consulta a mesma jornada.
+
+As rotas em `/api/v1/occurrences` usam a sessão e, para escrita, o token CSRF.
+A criação recebe `shipment_id`, `reason`, `description` opcional e `operation_id`.
+As ações `assume`, `notes` e `close` recebem `operation_id` e `expected_version`.
+Providências e encerramentos também exigem `content`. Se a resposta se perder,
+repita os mesmos dados com a chave original. Para uma nova ação, consulte a
+versão atual e use outra chave. Tratar uma ocorrência preserva o estado da
+remessa e do pedido.
+
+Na reatribuição excepcional, use o ID local de outro operador habilitado e a
+versão da ocorrência. Em caso de resultado incerto, reutilize o mesmo ID de
+operação. O comando exige acesso administrativo ao ambiente do Core.
+
+```powershell
+$operationId = [guid]::NewGuid()
+docker compose -p fulfillflow-v2-dev exec -T core python -m fulfillflow.occurrences.operations reassign --occurrence-id $occurrenceId --assignee-id $operatorId --expected-version $version --operation-id $operationId --executor "$env:USERNAME" --reason 'Atendimento transferido'
+```
 
 ## Subida local com Docker Compose
 

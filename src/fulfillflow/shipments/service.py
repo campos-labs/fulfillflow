@@ -263,6 +263,10 @@ class ShipmentsPublic:
         """Return a Shipment for a caller-owned read transaction."""
         return await self._repository.get(shipment_id)
 
+    async def find_order_ids(self, shipment_ids: set[UUID]) -> dict[UUID, UUID]:
+        """Resolve order references within the caller's transaction."""
+        return await self._repository.order_ids(shipment_ids)
+
     async def lock_for_tracking(
         self,
         carrier_id: UUID,

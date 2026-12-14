@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
 from fulfillflow.api.dependencies import get_clock, get_session, get_settings
+from fulfillflow.api.occurrences import router as occurrences_router
 from fulfillflow.api.queries import OrderDetailQuery
 from fulfillflow.api.schemas import OrderDetailRead
 from fulfillflow.config import Settings
@@ -51,6 +52,7 @@ from fulfillflow.shipments.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1")
+router.include_router(occurrences_router)
 SessionDependency = Annotated[AsyncSession, Depends(get_session)]
 ClockDependency = Annotated[Clock, Depends(get_clock)]
 SettingsDependency = Annotated[Settings, Depends(get_settings)]

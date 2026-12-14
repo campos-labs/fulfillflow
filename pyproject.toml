@@ -110,6 +110,7 @@ source_modules = [
     "fulfillflow.shipments.domain",
     "fulfillflow.tracking.domain",
     "fulfillflow.notifications.domain",
+    "fulfillflow.occurrences.domain",
 ]
 forbidden_modules = [
     "fastapi",
@@ -141,6 +142,17 @@ protected_modules = [
     "fulfillflow.shipments.service",
 ]
 allowed_importers = ["fulfillflow.shipments"]
+
+[[tool.importlinter.contracts]]
+name = "Occurrence internals are imported only by Occurrences"
+type = "protected"
+protected_modules = [
+    "fulfillflow.occurrences.domain",
+    "fulfillflow.occurrences.models",
+    "fulfillflow.occurrences.queries",
+    "fulfillflow.occurrences.service",
+]
+allowed_importers = ["fulfillflow.occurrences"]
 
 [[tool.importlinter.contracts]]
 name = "Carriers internals are imported only by Carriers"
@@ -182,6 +194,7 @@ type = "forbidden"
 source_modules = [
     "fulfillflow.main", "fulfillflow.core", "fulfillflow.api", "fulfillflow.web",
     "fulfillflow.orders", "fulfillflow.shipments", "fulfillflow.carriers",
+    "fulfillflow.occurrences",
 ]
 forbidden_modules = ["fulfillflow.notifications"]
 
@@ -192,6 +205,7 @@ source_modules = ["fulfillflow.notifications"]
 forbidden_modules = [
     "fulfillflow.main", "fulfillflow.core", "fulfillflow.api", "fulfillflow.web",
     "fulfillflow.orders", "fulfillflow.shipments", "fulfillflow.carriers", "fulfillflow.tracking",
+    "fulfillflow.occurrences",
 ]
 
 [[tool.importlinter.contracts]]
@@ -200,6 +214,7 @@ type = "forbidden"
 source_modules = [
     "fulfillflow.main", "fulfillflow.core", "fulfillflow.api", "fulfillflow.web",
     "fulfillflow.orders", "fulfillflow.shipments", "fulfillflow.carriers", "fulfillflow.notifications",
+    "fulfillflow.occurrences",
 ]
 forbidden_modules = ["fulfillflow.tracking"]
 
@@ -210,6 +225,7 @@ source_modules = ["fulfillflow.tracking"]
 forbidden_modules = [
     "fulfillflow.main", "fulfillflow.core", "fulfillflow.api", "fulfillflow.web",
     "fulfillflow.orders", "fulfillflow.shipments", "fulfillflow.carriers", "fulfillflow.notifications",
+    "fulfillflow.occurrences",
 ]
 
 [[tool.importlinter.contracts]]

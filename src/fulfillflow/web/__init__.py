@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 
+from fulfillflow.web.occurrences import router as occurrences_router
 from fulfillflow.web.responses import apply_security_headers, render_problem
 from fulfillflow.web.router import router
 from fulfillflow.web.static import FulfillFlowStaticFiles
@@ -34,6 +35,7 @@ def install_web(application: FastAPI) -> None:
             name="web-static",
         )
     application.include_router(router)
+    application.include_router(occurrences_router)
 
 
 __all__ = ["install_web", "router"]

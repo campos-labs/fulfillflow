@@ -16,7 +16,7 @@ from sqlalchemy.engine import make_url
         (
             "TEST_DATABASE_URL",
             "alembic_core.ini",
-            "2002_core",
+            "2003_core",
             {
                 "orders",
                 "shipments",
@@ -27,6 +27,9 @@ from sqlalchemy.engine import make_url
                 "access_sessions",
                 "access_audit",
                 "access_login_flows",
+                "occurrences",
+                "occurrence_history",
+                "occurrence_receipts",
             },
             "fulfillflow_tracking",
         ),

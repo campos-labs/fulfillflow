@@ -1,0 +1,9 @@
+<section lang="pt-BR">
+  <h1 class="h2 mb-3">Conflito no atendimento</h1>
+  <div class="alert alert-warning" role="alert">
+    <p>{{ detail }}</p>
+    <p class="mb-0">Consulte o atendimento atualizado antes de decidir a próxima ação.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ path_for(request, 'web-occurrence-detail', occurrence_id=occurrence_id) }}">Recarregar atendimento</a>
+  <p class="small text-body-secondary mt-3">ID da requisição <code>{{ request_id }}</code></p>
+</section>
