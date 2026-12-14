@@ -10,16 +10,24 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError as UrllibHTTPError
+from urllib.parse import urlsplit
+from urllib.request import Request
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
-from httpx import AsyncClient, HTTPError
+from httpx import AsyncClient, HTTPError, HTTPStatusError
+from scripts import simulate_carrier_events as simulator
 from scripts.prepare_demo_v13 import prepare
+from sqlalchemy import update
 
 from fulfillflow.access.browser import browser_login
 from fulfillflow.access.client import save_session, session_headers
-from fulfillflow.access.service import AccessService
+from fulfillflow.access.service import AccessService, token_hash
+from fulfillflow.access.tables import sessions
 from fulfillflow.config import Settings
 from fulfillflow.db import Database
 from fulfillflow.shared import SystemClock
@@ -214,6 +222,234 @@ async def test_external_simulator_updates_the_complete_operational_ui(
         assert "Simulation recorded" in notifications.text
         assert "Recent carrier inbox events" in dashboard.text
         assert f"{prefix}-valid-04" in dashboard.text
+
+
+@pytest.mark.integration
+async def test_viewer_resumes_accepted_event_after_operator_session_expires(
+    postgres_settings: Settings,
+    postgres_database: Database,
+    postgres_tracking_settings: Settings,
+    postgres_notifications_settings: Settings,
+    postgres_notifications_database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    del postgres_notifications_database
+    async with postgres_database.session() as session, session.begin():
+        access = AccessService(session, SystemClock())
+        for role in ("operator", "viewer"):
+            await access.administer(
+                issuer=str(postgres_settings.oidc_issuer).rstrip("/"),
+                subject=str(uuid5(NAMESPACE_URL, f"fulfillflow:v2:{role}")),
+                display_name=f"Synthetic {role}",
+                role=role,
+                enabled=True,
+                executor="e2e",
+                reason="Explicit synthetic enablement",
+            )
+
+    credentials_path = Path(os.environ["TEST_IDENTITY_CREDENTIALS"])
+    credentials = json.loads(await asyncio.to_thread(credentials_path.read_text, encoding="utf-8"))[
+        "users"
+    ]
+    carrier_secret = postgres_tracking_settings.carrier_alpha_webhook_secret.get_secret_value()
+    jar = tmp_path / "session.json"
+    monkeypatch.setenv("FULFILLFLOW_SESSION_FILE", str(jar))
+    monkeypatch.setenv("CARRIER_ALPHA_WEBHOOK_SECRET", carrier_secret)
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+
+    async with _live_application(
+        postgres_settings, postgres_tracking_settings, postgres_notifications_settings
+    ) as base_url:
+        # An empty demo forces a real write, even though the first lookup is allowed.
+        reader = await asyncio.to_thread(browser_login, base_url, "viewer", credentials["viewer"])
+        await asyncio.to_thread(save_session, jar, base_url, reader)
+        reader_headers = await asyncio.to_thread(session_headers, jar, base_url)
+        async with AsyncClient(base_url=base_url, headers=reader_headers) as client:
+            with pytest.raises(HTTPStatusError) as denied_write:
+                await prepare(client)
+            assert denied_write.value.request.method == "POST"
+            assert denied_write.value.response.status_code == 403
+
+        operator = await asyncio.to_thread(
+            browser_login, base_url, "operator", credentials["operator"]
+        )
+        await asyncio.to_thread(save_session, jar, base_url, operator)
+        operator_headers = await asyncio.to_thread(session_headers, jar, base_url)
+        async with AsyncClient(base_url=base_url, timeout=10, headers=operator_headers) as client:
+            prepared = await prepare(client)
+            assert await prepare(client) == prepared
+        shipment = next(
+            item for item in prepared["shipments"] if item["carrier_code"] == "carrier-alpha"
+        )
+
+        async def expire_operator_session() -> None:
+            # Move the window into the past at the HTTP 202 boundary, without a timed sleep.
+            cookie = operator_headers["Cookie"].removeprefix("fulfillflow_session=")
+            async with postgres_database.session() as session, session.begin():
+                expired = await session.scalar(
+                    update(sessions)
+                    .where(sessions.c.token_hash == token_hash(cookie))
+                    .values(
+                        created_at=sessions.c.created_at - timedelta(seconds=2),
+                        expires_at=sessions.c.created_at - timedelta(seconds=1),
+                    )
+                    .returning(sessions.c.expires_at)
+                )
+                assert expired is not None
+
+        loop = asyncio.get_running_loop()
+        open_request = simulator._open_without_redirects
+        requests: list[tuple[str, str, int]] = []
+
+        def capture_request(request: Request, *, timeout: float) -> Any:
+            method = request.get_method()
+            path = urlsplit(request.full_url).path
+            if method == "POST":
+                assert not request.has_header("Cookie")
+                assert not request.has_header("X-csrf-token")
+                assert request.has_header("X-fulfillflow-signature")
+            assert not request.has_header("X-fulfillflow-internal-token")
+            try:
+                response = open_request(request, timeout=timeout)
+            except UrllibHTTPError as error:
+                requests.append((method, path, error.code))
+                raise
+            requests.append((method, path, response.status))
+            if method == "POST" and response.status == 202:
+                try:
+                    asyncio.run_coroutine_threadsafe(expire_operator_session(), loop).result(
+                        timeout=8
+                    )
+                except BaseException:
+                    response.close()
+                    raise
+            if method == "GET":
+                assert not request.has_header("X-csrf-token")
+            return response
+
+        monkeypatch.setattr(simulator, "_open_without_redirects", capture_request)
+        options = ["--base-url", base_url, "--completion-timeout-seconds", "15"]
+        assert (
+            await asyncio.to_thread(
+                simulator.main,
+                [
+                    *options,
+                    "--carrier",
+                    "carrier-alpha",
+                    "--tracking-code",
+                    shipment["tracking_code"],
+                    "--scenario",
+                    "valid",
+                    "--event-id-prefix",
+                    "e2e-resume",
+                    "--start-at",
+                    "2026-08-31T12:00:00Z",
+                ],
+            )
+            == 1
+        )
+        interrupted = capsys.readouterr()
+        accepted, denied = [json.loads(line) for line in interrupted.out.splitlines()]
+        inbox_id = accepted["inbox_event_id"]
+        inbox_path = f"/api/v1/carrier-events/{inbox_id}"
+        assert accepted["phase"] == "accepted"
+        assert denied["phase"] == "observation_authentication_required"
+        assert denied["inbox_event_id"] == inbox_id
+        assert requests == [
+            ("POST", "/api/v1/carriers/carrier-alpha/events", 202),
+            ("GET", inbox_path, 401),
+        ]
+
+        viewer = await asyncio.to_thread(browser_login, base_url, "viewer", credentials["viewer"])
+        await asyncio.to_thread(save_session, jar, base_url, viewer)
+        for variable in ("CARRIER_ALPHA_WEBHOOK_SECRET", "CARRIER_BETA_WEBHOOK_SECRET"):
+            monkeypatch.delenv(variable, raising=False)
+        assert await asyncio.to_thread(simulator.main, [*options, "--observe-only", inbox_id]) == 0
+        resumed = capsys.readouterr()
+        completed = json.loads(resumed.out.splitlines()[-1])
+        assert completed["phase"] == "completed"
+        assert completed["inbox_event_id"] == inbox_id
+        assert completed["result"] == "APPLIED"
+        assert completed["current_status"] == "POSTED"
+        assert len(requests) >= 3
+        assert all(item == ("GET", inbox_path, 200) for item in requests[2:])
+
+        viewer_headers = await asyncio.to_thread(session_headers, jar, base_url)
+        secrets = (
+            carrier_secret,
+            operator_headers["Cookie"].removeprefix("fulfillflow_session="),
+            viewer_headers["Cookie"].removeprefix("fulfillflow_session="),
+            operator_headers["X-CSRF-Token"],
+            viewer_headers["X-CSRF-Token"],
+            *credentials.values(),
+            "sha256=",
+        )
+        cli_output = interrupted.out + interrupted.err + resumed.out + resumed.err
+        if any(secret in cli_output for secret in secrets):
+            pytest.fail("Simulator leaked credential material")
+
+        async with AsyncClient(
+            base_url=base_url, timeout=10, headers={"Cookie": viewer_headers["Cookie"]}
+        ) as client:
+            inbox = (await client.get(inbox_path)).raise_for_status().json()
+            tracking_id = inbox["tracking_event_id"]
+            assert inbox["external_event_id"] == accepted["event_id"]
+            assert inbox["status"] == "PROCESSED"
+            inbox_list = (
+                (
+                    await client.get(
+                        "/api/v1/carrier-events", params={"carrier_code": "carrier-alpha"}
+                    )
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert inbox_list["total"] == 1
+            timeline = (
+                (await client.get(f"/api/v1/shipments/{shipment['id']}/tracking"))
+                .raise_for_status()
+                .json()
+            )
+            assert timeline["total"] == 1
+            assert timeline["items"][0]["id"] == tracking_id
+            assert timeline["items"][0]["inbox_event_id"] == inbox_id
+            assert timeline["items"][0]["application_result"] == "APPLIED"
+            async with asyncio.timeout(15):
+                while True:
+                    notifications = (
+                        (
+                            await client.get(
+                                "/api/v1/notifications", params={"shipment_id": shipment["id"]}
+                            )
+                        )
+                        .raise_for_status()
+                        .json()
+                    )
+                    if notifications["items"]:
+                        break
+                    await asyncio.sleep(0.1)
+        assert notifications["total"] == 1
+        notification = notifications["items"][0]
+        assert notification["status"] == "SIMULATED"
+        assert notification["tracking_event_id"] == tracking_id
+        for step in (
+            {"phase": "accepted", "http_status": 202},
+            {"phase": denied["phase"], "http_status": 401},
+            {"phase": "viewer_login", "http_status": viewer["session_status"]},
+            {
+                "phase": completed["phase"],
+                "result": completed["result"],
+                "webhook_posts": sum(method == "POST" for method, _, _ in requests),
+                "notifications": notifications["total"],
+                "notification_status": notification["status"],
+                "notification_id": notification["id"],
+                "tracking_event_id": tracking_id,
+                "shipment_id": shipment["id"],
+            },
+        ):
+            print(json.dumps({"inbox_event_id": inbox_id, **step}, sort_keys=True))
 
 
 @asynccontextmanager

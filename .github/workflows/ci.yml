@@ -136,7 +136,7 @@ jobs:
               ("test_notification_cutover_cli", 1),
               ("test_notification_core_flow", 4),
               ("test_notifications_http", 10),
-              ("test_external_simulator_journey", 2),
+              ("test_external_simulator_journey", 3),
               ("test_message_operations", 20),
               ("test_result_ordering", 1),
               ("test_worker_dependencies", 8),

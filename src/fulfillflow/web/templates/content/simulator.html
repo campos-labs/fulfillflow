@@ -1,15 +1,72 @@
-<div class="mb-3"><h1 class="h2 mb-1">External Carrier simulator</h1><p class="text-body-secondary mb-0">This page is instructional. It does not execute the simulator or receive secrets.</p></div>
-<p class="alert alert-info">HTTP 202 means durable acceptance. The simulator polls for completion for up to 30 seconds; an observation timeout does not mean rejection or loss. Use --completion-timeout-seconds to change this limit, or --mode synchronous for frozen v1.1 images.</p>
-<div class="row g-3 mb-3"><div class="col-lg-6"><section class="card h-100 shadow-sm"><div class="card-header"><h2 class="h5 mb-0">Carrier Alpha</h2></div><div class="card-body"><p><code>carrier-alpha</code> uses its own synthetic environment secret.</p><pre><code>$env:CARRIER_ALPHA_WEBHOOK_SECRET="&lt;set-locally&gt;"
+<div class="mb-3">
+  <h1 class="h2 mb-1">External Carrier simulator</h1>
+  <p class="text-body-secondary mb-0">This page is instructional. Run the commands in PowerShell.</p>
+</div>
+<section class="card shadow-sm mb-3">
+  <div class="card-header"><h2 class="h5 mb-0">1. Prepare the demo</h2></div>
+  <div class="card-body">
+    <p>Start the local Compose stack and enable the synthetic <code>operator</code> and <code>viewer</code> in Core first.</p>
+    <pre class="mb-0"><code>$baseUrl = "http://localhost:8000"
+$identityRoot = Join-Path $env:LOCALAPPDATA 'FulfillFlow/v2-identity'
+$env:FULFILLFLOW_SESSION_FILE = Join-Path $env:LOCALAPPDATA 'FulfillFlow/v2-session/session.json'
+uv run python scripts/login_operator.py --base-url $baseUrl --username operator `
+  --credentials-file "$identityRoot/credentials.json" --output $env:FULFILLFLOW_SESSION_FILE
+uv run python scripts/prepare_demo_v13.py --base-url $baseUrl</code></pre>
+  </div>
+</section>
+<h2 class="h5 mb-2">2. Send an event scenario</h2>
+<p>Choose a pending demo shipment and supply the matching local carrier secret in your terminal. Use the same origin for login and polling.</p>
+<div class="row g-3 mb-3">
+  <div class="col-lg-6">
+    <section class="card h-100 shadow-sm">
+      <div class="card-header"><h3 class="h6 mb-0">Carrier Alpha</h3></div>
+      <div class="card-body">
+        <pre class="mb-0"><code>$env:CARRIER_ALPHA_WEBHOOK_SECRET = "&lt;set-locally&gt;"
 uv run python scripts/simulate_carrier_events.py `
-  --base-url http://127.0.0.1:8000 `
-  --carrier carrier-alpha `
-  --tracking-code ALPHA000001 `
-  --scenario valid</code></pre></div></section></div><div class="col-lg-6"><section class="card h-100 shadow-sm"><div class="card-header"><h2 class="h5 mb-0">Carrier Beta</h2></div><div class="card-body"><p><code>carrier-beta</code> uses its own synthetic environment secret.</p><pre><code>$env:CARRIER_BETA_WEBHOOK_SECRET="&lt;set-locally&gt;"
+  --base-url $baseUrl --carrier carrier-alpha `
+  --tracking-code V13ALPHA0001 --scenario valid</code></pre>
+      </div>
+    </section>
+  </div>
+  <div class="col-lg-6">
+    <section class="card h-100 shadow-sm">
+      <div class="card-header"><h3 class="h6 mb-0">Carrier Beta</h3></div>
+      <div class="card-body">
+        <pre class="mb-0"><code>$env:CARRIER_BETA_WEBHOOK_SECRET = "&lt;set-locally&gt;"
 uv run python scripts/simulate_carrier_events.py `
-  --base-url http://127.0.0.1:8000 `
-  --carrier carrier-beta `
-  --tracking-code BETA000001 `
-  --scenario valid</code></pre></div></section></div></div>
-<section class="card shadow-sm mb-3"><div class="card-header"><h2 class="h5 mb-0">Normative scenarios</h2></div><div class="card-body"><dl class="row mb-0"><dt class="col-md-3"><code>valid</code></dt><dd class="col-md-9">Full POSTED → IN_TRANSIT → OUT_FOR_DELIVERY → DELIVERED flow.</dd><dt class="col-md-3"><code>duplicate</code></dt><dd class="col-md-9">Repeats the complete signed request artifact and expects DUPLICATE.</dd><dt class="col-md-3"><code>out-of-order</code></dt><dd class="col-md-9">Sends an older event second and expects IGNORED_STALE.</dd><dt class="col-md-3"><code>unknown-status</code></dt><dd class="col-md-9">Expects HTTP 422 and UNKNOWN_EXTERNAL_STATUS.</dd><dt class="col-md-3"><code>invalid-signature</code></dt><dd class="col-md-9">Expects HTTP 401 and INVALID_WEBHOOK_SIGNATURE.</dd></dl></div></section>
-<div class="d-flex flex-wrap gap-2"><a class="btn btn-outline-primary" href="{{ path_for(request, 'web-shipments-list') }}">Shipments</a><a class="btn btn-outline-primary" href="{{ path_for(request, 'web-inbox-list') }}">Inbox</a><a class="btn btn-outline-primary" href="{{ path_for(request, 'web-notifications-list') }}">Notifications</a></div>
+  --base-url $baseUrl --carrier carrier-beta `
+  --tracking-code V13BETA0001 --scenario valid</code></pre>
+      </div>
+    </section>
+  </div>
+</div>
+<section class="card shadow-sm mb-3">
+  <div class="card-header"><h2 class="h5 mb-0">3. Observe or resume</h2></div>
+  <div class="card-body">
+    <p><code>accepted</code> records HTTP 202 and the <code>inbox_event_id</code>. <code>completed</code> records the observed Tracking result. For an <code>APPLIED</code> transition, open the event in Inbox and select <strong>Check notification progress</strong> to verify its separate <code>SIMULATED</code> result.</p>
+    <p>Polling stops on HTTP 401 (sign in again) or 403 (permission denied). The observation deadline defaults to 30 seconds. Keep the ID from <code>accepted</code> to resume that event without resending it.</p>
+    <pre class="mb-0"><code>$inboxEventId = Read-Host "inbox_event_id from accepted"
+uv run python scripts/login_operator.py --base-url $baseUrl --username viewer `
+  --credentials-file "$identityRoot/credentials.json" --output $env:FULFILLFLOW_SESSION_FILE
+uv run python scripts/simulate_carrier_events.py `
+  --base-url $baseUrl --observe-only $inboxEventId</code></pre>
+  </div>
+</section>
+<section class="card shadow-sm mb-3">
+  <div class="card-header"><h2 class="h5 mb-0">Scenarios</h2></div>
+  <div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-md-3"><code>valid</code></dt><dd class="col-md-9">POSTED → IN_TRANSIT → OUT_FOR_DELIVERY → DELIVERED.</dd>
+      <dt class="col-md-3"><code>duplicate</code></dt><dd class="col-md-9">Repeats the signed request and expects DUPLICATE.</dd>
+      <dt class="col-md-3"><code>out-of-order</code></dt><dd class="col-md-9">Sends an older event second and expects IGNORED_STALE.</dd>
+      <dt class="col-md-3"><code>unknown-status</code></dt><dd class="col-md-9">Expects HTTP 422 and UNKNOWN_EXTERNAL_STATUS.</dd>
+      <dt class="col-md-3"><code>invalid-signature</code></dt><dd class="col-md-9">Expects HTTP 401 and INVALID_WEBHOOK_SIGNATURE on the webhook.</dd>
+    </dl>
+    <p class="small text-body-secondary mb-0">Use <code>--completion-timeout-seconds</code> to adjust polling or <code>--mode synchronous</code> for frozen v1.1 images.</p>
+  </div>
+</section>
+<div class="d-flex flex-wrap gap-2">
+  <a class="btn btn-outline-primary" href="{{ path_for(request, 'web-shipments-list') }}">Shipments</a>
+  <a class="btn btn-outline-primary" href="{{ path_for(request, 'web-inbox-list') }}">Inbox</a>
+  <a class="btn btn-outline-primary" href="{{ path_for(request, 'web-notifications-list') }}">Notifications</a>
+</div>

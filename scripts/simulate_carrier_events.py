@@ -290,6 +290,31 @@ class SimulatorObservationTimeoutError(SimulatorError):
     code = "RESULT_NOT_OBSERVED"
 
 
+class SimulatorObservationStatusError(SimulatorError):
+    """A permanent HTTP response during read-only observation."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.code = {
+            401: "OBSERVATION_AUTHENTICATION_REQUIRED",
+            403: "OBSERVATION_FORBIDDEN",
+            404: "OBSERVATION_NOT_FOUND",
+        }.get(status, "OBSERVATION_HTTP_ERROR")
+        super().__init__(self.code)
+
+
+def _inbox_identifier(accepted: HttpResult) -> str:
+    try:
+        return str(UUID(str(accepted.payload["inbox_event_id"])))
+    except (KeyError, ValueError) as error:
+        raise SimulatorResponseError("Invalid acceptance identity.") from error
+
+
+def _origin(url: str) -> str:
+    parsed = urlsplit(url)
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 def observe_completion(
     artifact: RequestArtifact,
     accepted: HttpResult,
@@ -301,15 +326,35 @@ def observe_completion(
     sleep: Callable[[float], None] = time.sleep,
     emit: Callable[[str], None] | None = None,
 ) -> HttpResult:
-    try:
-        identifier = str(UUID(str(accepted.payload["inbox_event_id"])))
-    except (KeyError, ValueError) as error:
-        raise SimulatorResponseError("Invalid acceptance identity.") from error
+    identifier = _inbox_identifier(accepted)
     expected = f"/api/v1/carrier-events/{identifier}"
     if accepted.location != expected:
         raise SimulatorResponseError("Invalid acceptance Location.")
-    origin = urlsplit(artifact.url)
-    url = f"{origin.scheme}://{origin.netloc}{expected}"
+    result = _poll_result(
+        _origin(artifact.url),
+        identifier,
+        timeout=timeout,
+        completion_timeout=completion_timeout,
+        opener=opener,
+        monotonic=monotonic,
+        sleep=sleep,
+        emit=emit,
+    )
+    return HttpResult(result.status, dict(result.payload, external_event_id=artifact.event_id))
+
+
+def _poll_result(
+    origin: str,
+    identifier: str,
+    *,
+    timeout: float,
+    completion_timeout: float,
+    opener: Callable[..., Any] | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    emit: Callable[[str], None] | None = None,
+) -> HttpResult:
+    url = f"{origin}/api/v1/carrier-events/{identifier}"
     deadline = monotonic() + completion_timeout
     open_request = opener or _open_without_redirects
     while monotonic() < deadline:
@@ -326,14 +371,29 @@ def observe_completion(
                 decision = payload.get("result")
                 if not isinstance(decision, dict):
                     raise SimulatorResponseError("Terminal result is missing.")
-                return HttpResult(
-                    result.status, dict(decision, external_event_id=artifact.event_id)
-                )
+                return HttpResult(result.status, decision)
         except HTTPError as error:
             _close_response(error)
+            if error.code < 500 and error.code != 429:
+                raise SimulatorObservationStatusError(error.code) from None
             if emit is not None:
-                emit(_json_line({"phase": "observation_failed", "inbox_event_id": identifier}))
-        except (URLError, TimeoutError, OSError, HTTPException):
+                emit(
+                    _json_line(
+                        {
+                            "phase": "observation_failed",
+                            "inbox_event_id": identifier,
+                            "http_status": error.code,
+                        }
+                    )
+                )
+        except (
+            URLError,
+            TimeoutError,
+            OSError,
+            HTTPException,
+            SimulatorConnectionError,
+            SimulatorTimeoutError,
+        ):
             # A failed observation never changes the accepted business state.
             if emit is not None:
                 emit(_json_line({"phase": "observation_failed", "inbox_event_id": identifier}))
@@ -343,7 +403,56 @@ def observe_completion(
         remaining = deadline - monotonic()
         if remaining > 0:
             sleep(min(1.0, remaining))
-    raise SimulatorObservationTimeoutError("Accepted; terminal result not yet observed.")
+    raise SimulatorObservationTimeoutError("Terminal result not yet observed.")
+
+
+def _observation_failure(
+    error: SimulatorError, origin: str, identifier: str | None
+) -> dict[str, object]:
+    record: dict[str, object] = {
+        "phase": "observation_failed",
+        "error": error.code,
+        "success": False,
+    }
+    if identifier is not None:
+        record["inbox_event_id"] = identifier
+    if isinstance(error, SimulatorObservationStatusError):
+        record["http_status"] = error.status
+        record["phase"] = error.code.lower()
+        if identifier is not None and error.status == 401:
+            record["next_action"] = "Log in again in the browser, then resume observation."
+            # A PowerShell-ready command for the same origin, with no session material.
+            quoted_origin = "'" + origin.replace("'", "''") + "'"
+            record["resume_command"] = (
+                f"uv run python scripts/simulate_carrier_events.py --base-url {quoted_origin}"
+                f" --observe-only {identifier}"
+            )
+    if isinstance(error, SimulatorObservationTimeoutError):
+        record["phase"] = "observation_expired"
+    return record
+
+
+def _observe_only(origin: str, identifier: str, timeout: float, completion_timeout: float) -> int:
+    try:
+        outcome = _poll_result(
+            origin, identifier, timeout=timeout, completion_timeout=completion_timeout, emit=print
+        )
+    except SimulatorError as error:
+        print(_json_line(_observation_failure(error, origin, identifier)))
+        return 1
+    rejected = outcome.payload.get("kind") == "rejected"
+    print(
+        _json_line(
+            {
+                "phase": "rejected" if rejected else "completed",
+                "http_status": outcome.status,
+                "inbox_event_id": identifier,
+                "success": not rejected,
+                **_safe_operational_result(outcome.payload),
+            }
+        )
+    )
+    return 1 if rejected else 0
 
 
 def _open_without_redirects(request: Request, *, timeout: float) -> Any:
@@ -356,7 +465,10 @@ def _open_without_redirects(request: Request, *, timeout: float) -> Any:
             expected, actual = urlsplit(record["origin"]), urlsplit(request.full_url)
             if (expected.scheme, expected.netloc) != (actual.scheme, actual.netloc):
                 raise ValueError("Session origin mismatch")
-            request.add_header("Cookie", "fulfillflow_session=" + record["cookie"])
+            cookie = record["cookie"]
+            if not isinstance(cookie, str) or not _safe_token(cookie):
+                raise ValueError("Invalid session cookie")
+            request.add_header("Cookie", "fulfillflow_session=" + cookie)
         except (OSError, ValueError, KeyError, TypeError):
             raise SimulatorResponseError("Operational session file is invalid.") from None
     return build_opener(_RejectRedirectHandler()).open(request, timeout=timeout)
@@ -373,16 +485,21 @@ def run_scenario(
 ) -> bool:
     """Execute a plan, stopping safely at the first unexpected result."""
     for position, step in enumerate(plan.steps, start=1):
+        origin = _origin(step.artifact.url)
+        accepted = False
+        identifier = None
         try:
             response = send_request(step.artifact, timeout=timeout, opener=opener)
             if response.status == 202 and mode == "async":
+                accepted = True
+                identifier = _inbox_identifier(response)
                 emit(
                     _json_line(
                         {
                             "phase": "accepted",
                             "http_status": 202,
                             "event_id": step.artifact.event_id,
-                            "inbox_event_id": response.payload.get("inbox_event_id"),
+                            "inbox_event_id": identifier,
                         }
                     )
                 )
@@ -403,12 +520,11 @@ def run_scenario(
                         "step": step.name,
                         "attempt": position,
                         "event_id": step.artifact.event_id,
-                        "success": False,
-                        "error": error.code,
-                        "phase": (
-                            "observation_expired"
-                            if isinstance(error, SimulatorObservationTimeoutError)
-                            else "failed"
+                        "admission": "accepted" if accepted else "uncertain",
+                        **(
+                            _observation_failure(error, origin, identifier)
+                            if accepted
+                            else {"phase": "failed", "error": error.code, "success": False}
                         ),
                     }
                 )
@@ -434,6 +550,10 @@ def run_scenario(
             ),
             "success": matched,
         }
+        if identifier is not None:
+            observation["inbox_event_id"] = identifier
+        if response.status >= 500:
+            observation["admission"] = "uncertain"
         observation.update(_safe_operational_result(response.payload))
         emit(_json_line(observation))
         if not matched:
@@ -444,35 +564,27 @@ def run_scenario(
 def build_parser() -> SimulatorArgumentParser:
     """Create the dependency-free CLI parser."""
     parser = SimulatorArgumentParser(
-        description=(
-            "Send one documented synthetic Carrier scenario to FulfillFlow's public webhook."
-        )
+        description=("Send a synthetic Carrier scenario or observe an existing inbox event.")
     )
     parser.add_argument(
         "--base-url",
-        default=os.environ.get("FULFILLFLOW_BASE_URL", "http://127.0.0.1:8000"),
+        default=os.environ.get("FULFILLFLOW_BASE_URL", "http://localhost:8000"),
         help="Application base URL (default: %(default)s).",
     )
     parser.add_argument(
-        "--carrier",
-        choices=CARRIERS,
-        default=os.environ.get("FULFILLFLOW_CARRIER"),
-        required=os.environ.get("FULFILLFLOW_CARRIER") is None,
+        "--observe-only",
+        type=UUID,
+        metavar="INBOX_EVENT_ID",
+        help="Observe an existing event using only GET and the operational session.",
     )
+    parser.add_argument("--carrier", choices=CARRIERS)
     parser.add_argument(
         "--tracking-code",
         "--tracking",
         dest="tracking_code",
-        default=os.environ.get("FULFILLFLOW_TRACKING_CODE"),
-        required=os.environ.get("FULFILLFLOW_TRACKING_CODE") is None,
         help="Tracking code of an existing Shipment.",
     )
-    parser.add_argument(
-        "--scenario",
-        choices=SCENARIOS,
-        default=os.environ.get("FULFILLFLOW_SCENARIO"),
-        required=os.environ.get("FULFILLFLOW_SCENARIO") is None,
-    )
+    parser.add_argument("--scenario", choices=SCENARIOS)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
         "--event-id-prefix",
@@ -496,7 +608,7 @@ def build_parser() -> SimulatorArgumentParser:
         default=10.0,
         help="Per-request HTTP timeout in seconds (default: %(default)s).",
     )
-    parser.add_argument("--mode", choices=("async", "synchronous"), default="async")
+    parser.add_argument("--mode", choices=("async", "synchronous"))
     parser.add_argument("--completion-timeout-seconds", type=float, default=30.0)
     return parser
 
@@ -511,6 +623,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             or arguments.completion_timeout_seconds <= 0
         ):
             raise ValueError("completion timeout must be greater than zero")
+        if arguments.observe_only is not None:
+            if any(
+                value is not None
+                for value in (
+                    arguments.carrier,
+                    arguments.tracking_code,
+                    arguments.scenario,
+                    arguments.seed,
+                    arguments.prefix,
+                    arguments.start,
+                    arguments.mode,
+                )
+            ):
+                raise ValueError("observe-only accepts an inbox event ID, base URL and timeouts")
+            return _observe_only(
+                _origin(_validate_base_url(arguments.base_url)),
+                str(arguments.observe_only),
+                _validate_timeout(arguments.timeout),
+                arguments.completion_timeout_seconds,
+            )
         config = _config_from_arguments(arguments)
         plan = build_scenario(config)
     except OverflowError:
@@ -522,18 +654,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         if run_scenario(
             plan,
             timeout=config.timeout,
-            mode=arguments.mode,
+            mode=arguments.mode or "async",
             completion_timeout=arguments.completion_timeout_seconds,
         )
         else 1
     )
 
 
+def _validate_timeout(timeout: float) -> float:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be greater than zero")
+    return timeout
+
+
 def _config_from_arguments(arguments: argparse.Namespace) -> SimulatorConfig:
-    carrier = str(arguments.carrier)
+    carrier = str(arguments.carrier or os.environ.get("FULFILLFLOW_CARRIER", ""))
     if carrier not in CARRIERS:
         raise ValueError("carrier must be carrier-alpha or carrier-beta")
-    scenario = str(arguments.scenario)
+    scenario = str(arguments.scenario or os.environ.get("FULFILLFLOW_SCENARIO", ""))
     if scenario not in SCENARIOS:
         raise ValueError("scenario must be one of the documented scenarios")
     secret_env = SECRET_ENV_BY_CARRIER[carrier]
@@ -542,12 +680,14 @@ def _config_from_arguments(arguments: argparse.Namespace) -> SimulatorConfig:
         raise ValueError(f"{secret_env} must be set for {carrier}")
 
     base_url = _validate_base_url(str(arguments.base_url))
-    tracking_code = str(arguments.tracking_code).strip().upper()
+    tracking_code = (
+        str(arguments.tracking_code or os.environ.get("FULFILLFLOW_TRACKING_CODE", ""))
+        .strip()
+        .upper()
+    )
     if not 1 <= len(tracking_code) <= _MAX_TRACKING_CODE_LENGTH:
         raise ValueError("tracking code must contain between 1 and 80 characters")
-    timeout = float(arguments.timeout)
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("timeout must be greater than zero")
+    timeout = _validate_timeout(float(arguments.timeout))
 
     start = _parse_start(arguments.start)
     prefix = _resolve_prefix(carrier, arguments.seed, arguments.prefix)
