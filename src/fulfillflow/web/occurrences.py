@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
@@ -12,26 +12,33 @@ from starlette.responses import Response
 from fulfillflow.access.public import OperationForbiddenError, access_display_names
 from fulfillflow.api.dependencies import get_clock, get_session
 from fulfillflow.contracts.problems import ServiceProblemError
+from fulfillflow.core.notifications_client import get_notifications
+from fulfillflow.core.tracking_client import get_tracking
 from fulfillflow.occurrences.public import (
-    OccurrenceStatus,
     available_actions,
     change_occurrence,
     create_occurrence,
     get_occurrence,
     list_history,
-    list_occurrences,
 )
 from fulfillflow.occurrences.schemas import OccurrenceChange, OccurrenceCreate
 from fulfillflow.shared import Clock, new_uuid
 from fulfillflow.web.forms import (
     FormBoundaryError,
-    query_values,
     read_strict_form,
     validation_messages,
 )
+from fulfillflow.web.logistics import logistics_view
 from fulfillflow.web.responses import redirect_with_flash, render_page
-from fulfillflow.web.router import _csrf_error, _pager, _query_error
+from fulfillflow.web.router import (
+    OCCURRENCE_LABELS,
+    _csrf_error,
+    _pager,
+    _query_error,
+    occurrence_list_context,
+)
 from fulfillflow.web.security import verify_csrf
+from fulfillflow.web.templating import templates
 
 router = APIRouter(prefix="/occurrences", include_in_schema=False)
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -39,10 +46,8 @@ RequestClock = Annotated[Clock, Depends(get_clock)]
 Action = Literal["assume", "notes", "close"]
 
 _PAGE_SIZE = 25
-_FILTER_FIELDS = ("status", "assignee_id", "shipment_id")
 _CREATE_FIELDS = ("shipment_id", "reason", "description", "operation_id")
 _ACTION_FIELDS = ("expected_version", "operation_id")
-_STATUS_LABELS = {"OPEN": "Aberta", "IN_PROGRESS": "Em atendimento", "CLOSED": "Encerrada"}
 _ACTION_LABELS = {
     "CREATE": "Abertura",
     "ASSUME": "Atribuição",
@@ -52,44 +57,18 @@ _ACTION_LABELS = {
 }
 
 
-class OccurrenceListQuery(BaseModel):
-    status: OccurrenceStatus | None = None
-    assignee_id: UUID | None = None
-    shipment_id: UUID | None = None
-    page: int = Field(default=1, ge=1, le=1_000_000)
-
-
 @router.get("", name="web-occurrences-list")
 async def index(request: Request, session: Session) -> Response:
     try:
-        raw = query_values(request, {*_FILTER_FIELDS, "page"})
-        query = OccurrenceListQuery.model_validate(
-            {key: value for key, value in raw.items() if value}
-        )
+        context = await occurrence_list_context(request, session)
     except (FormBoundaryError, ValidationError) as error:
         return _query_error(request, error)
-    result = await list_occurrences(
-        session,
-        status=query.status,
-        assignee_id=query.assignee_id,
-        shipment_id=query.shipment_id,
-        limit=_PAGE_SIZE,
-        offset=(query.page - 1) * _PAGE_SIZE,
-    )
     return render_page(
         request,
         "content/occurrences_list.html",
         title="Ocorrências",
         section="occurrences",
-        context={
-            "occurrences": result.items,
-            "statuses": _STATUS_LABELS,
-            "filters": {key: raw.get(key, "") for key in _FILTER_FIELDS},
-            "pager": _pager(request, query.page, _PAGE_SIZE, result.total),
-            "names": await access_display_names(
-                session, {row.assignee_id for row in result.items if row.assignee_id is not None}
-            ),
-        },
+        context=context,
     )
 
 
@@ -144,6 +123,22 @@ async def detail(
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
 ) -> Response:
     return await _detail(request, session, occurrence_id, page=page)
+
+
+@router.get("/{occurrence_id}/logistics", name="web-occurrence-logistics")
+async def logistics(
+    request: Request, session: Session, clock: RequestClock, occurrence_id: UUID
+) -> Response:
+    occurrence = await get_occurrence(session, occurrence_id)
+    panel = await logistics_view(
+        session, clock, occurrence, get_tracking(request), get_notifications(request)
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="content/occurrence_logistics.html",
+        context={"panel": panel},
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.post("/{occurrence_id}/{action}", name="web-occurrence-action")
@@ -261,16 +256,17 @@ async def _detail(
     }
     if submitted_action is not None and submitted_action in forms and values:
         forms[submitted_action].update(values)
-    names = await access_display_names(
-        session,
-        {
-            identifier
-            for row in history.items
-            for identifier in (row.actor_id, row.previous_assignee_id, row.assignee_id)
-            if identifier is not None
-        }
-        | ({occurrence.assignee_id} if occurrence.assignee_id is not None else set()),
-    )
+    async with session.begin():
+        names = await access_display_names(
+            session,
+            {
+                identifier
+                for row in history.items
+                for identifier in (row.actor_id, row.previous_assignee_id, row.assignee_id)
+                if identifier is not None
+            }
+            | ({occurrence.assignee_id} if occurrence.assignee_id is not None else set()),
+        )
     return render_page(
         request,
         "content/occurrence_detail.html",
@@ -279,7 +275,7 @@ async def _detail(
         status_code=status_code,
         context={
             "occurrence": occurrence,
-            "statuses": _STATUS_LABELS,
+            "statuses": OCCURRENCE_LABELS,
             "history": history.items,
             "history_actions": _ACTION_LABELS,
             "names": names,
