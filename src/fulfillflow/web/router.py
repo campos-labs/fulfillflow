@@ -8,10 +8,11 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import Response
 
+from fulfillflow.access.public import access_display_names
 from fulfillflow.api.dependencies import get_clock, get_session
 from fulfillflow.contracts.tracking import (
     CarrierEventFilters,
@@ -20,6 +21,7 @@ from fulfillflow.contracts.values import InboxStatus
 from fulfillflow.core.notification_queries import NotificationStatusQuery
 from fulfillflow.core.notifications_client import get_notifications
 from fulfillflow.core.tracking_client import get_tracking
+from fulfillflow.occurrences.public import OccurrenceStatus, list_occurrences
 from fulfillflow.orders.public import CreateOrderCommand, OrderService, OrderStatus
 from fulfillflow.orders.schemas import OrderFilters, OrderRead
 from fulfillflow.shared import Clock
@@ -97,19 +99,58 @@ _SHIPMENT_FORM_FIELDS = {
 }
 
 
+OCCURRENCE_LABELS = {"OPEN": "Aberta", "IN_PROGRESS": "Em atendimento", "CLOSED": "Encerrada"}
+
+
+class OccurrenceListQuery(BaseModel):
+    status: OccurrenceStatus | None = None
+    assignee_id: UUID | None = None
+    shipment_id: UUID | None = None
+    page: int = Field(default=1, ge=1, le=1_000_000)
+
+
+async def occurrence_list_context(request: Request, session: AsyncSession) -> dict[str, object]:
+    fields = ("status", "assignee_id", "shipment_id")
+    raw = query_values(request, {*fields, "page"})
+    query = OccurrenceListQuery.model_validate({key: value for key, value in raw.items() if value})
+    result = await list_occurrences(
+        session,
+        status=query.status,
+        assignee_id=query.assignee_id,
+        shipment_id=query.shipment_id,
+        limit=_PAGE_SIZE,
+        offset=(query.page - 1) * _PAGE_SIZE,
+    )
+    async with session.begin():
+        names = await access_display_names(
+            session, {row.assignee_id for row in result.items if row.assignee_id is not None}
+        )
+    return {
+        "occurrences": result.items,
+        "statuses": OCCURRENCE_LABELS,
+        "filters": {key: raw.get(key, "") for key in fields},
+        "pager": _pager(request, query.page, _PAGE_SIZE, result.total),
+        "names": names,
+    }
+
+
 @router.get("/", name="web-dashboard")
 async def dashboard(
     request: Request,
     session: SessionDependency,
     clock: ClockDependency,
 ) -> Response:
+    try:
+        context = await occurrence_list_context(request, session)
+    except (FormBoundaryError, ValidationError) as error:
+        return _query_error(request, error)
     view = await get_dashboard(session, clock, get_tracking(request), get_notifications(request))
     return render_page(
         request,
         "content/dashboard.html",
         title="Dashboard",
         section="dashboard",
-        context={"dashboard": view},
+        context={"dashboard": view, **context},
     )
 
 

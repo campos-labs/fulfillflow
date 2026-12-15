@@ -58,6 +58,19 @@
   </div>
   {% endif %}
 
+  <section id="occurrence-logistics" class="card shadow-sm mb-4"
+           hx-get="{{ path_for(request, 'web-occurrence-logistics', occurrence_id=occurrence.id) }}"
+           hx-trigger="load, click from:#refresh-logistics, observe"
+           hx-target="#logistics-result" hx-sync="this:drop" hx-request='{"timeout": 10000}'>
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <h2 class="h5 mb-0">Rastreamento e notificações</h2>
+      <button id="refresh-logistics" class="btn btn-outline-primary btn-sm" type="button">Atualizar</button>
+    </div>
+    <div class="card-body">
+      <p data-observation-message role="status" class="small mb-1">Consultando a logística…</p>
+      <div id="logistics-result"></div>
+    </div>
+  </section>
   <h2 class="h4">Histórico do atendimento</h2>
   <ol class="list-group shadow-sm mb-3">
     {% for entry in history %}

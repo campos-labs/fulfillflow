@@ -1,6 +1,7 @@
 <div class="d-flex justify-content-between align-items-center mb-4">
   <div><h1 class="h2 mb-1">Operational dashboard</h1><p class="text-body-secondary mb-0">Current persisted state.</p></div>
 </div>
+{% include "content/occurrences_list.html" %}
 <div class="row g-3 mb-4">
   {% for heading, counts, target in [
     ('Orders', dashboard.order_counts, 'web-orders-list'),
@@ -11,7 +12,9 @@
   <div class="col-12 col-md-6 col-xl-3">
     <section class="card h-100 shadow-sm"><div class="card-body">
       <h2 class="h5"><a href="{{ path_for(request, target) }}">{{ heading }}</a></h2>
-      {% if counts is none %}<p class="mb-0" role="status">Notifications counts are unavailable. Shipment and Order completion is unaffected.</p>{% else %}
+      {% if counts is none %}
+      <p class="mb-0" role="status">{% if target == 'web-inbox-list' %}Contagens de rastreamento indisponíveis.{% else %}Notifications counts are unavailable. Shipment and Order completion is unaffected.{% endif %}</p>
+      {% else %}
       <dl class="mb-0">
       {% for status, count in counts.items() %}
         <div class="d-flex justify-content-between border-top py-1"><dt class="small">{{ status }}</dt><dd class="mb-0 fw-semibold">{{ count }}</dd></div>
@@ -24,6 +27,9 @@
 </div>
 <section class="card shadow-sm">
   <div class="card-header"><h2 class="h5 mb-0">Recent carrier inbox events</h2></div>
+  {% if dashboard.recent_events is none %}
+  <p class="card-body mb-0" role="status">Consulta de eventos indisponível. <a href="{{ request.url.path }}?{{ request.url.query }}">Tentar novamente</a></p>
+  {% else %}
   <div class="table-responsive">
     <table class="table table-hover align-middle mb-0">
       <thead><tr><th>Received</th><th>Carrier</th><th>Event ID</th><th>Status</th><th>Request ID</th></tr></thead>
@@ -36,4 +42,5 @@
       </tbody>
     </table>
   </div>
+  {% endif %}
 </section>
