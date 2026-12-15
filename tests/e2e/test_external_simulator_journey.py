@@ -8,7 +8,7 @@ import os
 import socket
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -20,11 +20,12 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from httpx import AsyncClient, HTTPError, HTTPStatusError
+from playwright.sync_api import Page, expect
 from scripts import simulate_carrier_events as simulator
 from scripts.prepare_demo_v13 import prepare
 from sqlalchemy import update
 
-from fulfillflow.access.browser import browser_login
+from fulfillflow.access.browser import browser_login, logged_in_page
 from fulfillflow.access.client import save_session, session_headers
 from fulfillflow.access.service import AccessService, token_hash
 from fulfillflow.access.tables import sessions
@@ -79,7 +80,7 @@ async def test_external_simulator_updates_the_complete_operational_ui(
     del postgres_notifications_database
     async with _live_application(
         postgres_settings, postgres_tracking_settings, postgres_notifications_settings
-    ) as base_url:
+    ) as (base_url, _):
         credentials = json.loads(
             await asyncio.to_thread(Path(os.environ["TEST_IDENTITY_CREDENTIALS"]).read_text)
         )
@@ -261,7 +262,7 @@ async def test_viewer_resumes_accepted_event_after_operator_session_expires(
 
     async with _live_application(
         postgres_settings, postgres_tracking_settings, postgres_notifications_settings
-    ) as base_url:
+    ) as (base_url, _):
         # An empty demo forces a real write, even though the first lookup is allowed.
         reader = await asyncio.to_thread(browser_login, base_url, "viewer", credentials["viewer"])
         await asyncio.to_thread(save_session, jar, base_url, reader)
@@ -452,10 +453,165 @@ async def test_viewer_resumes_accepted_event_after_operator_session_expires(
             print(json.dumps({"inbox_event_id": inbox_id, **step}, sort_keys=True))
 
 
+def _capture(page: Page, filename: str) -> None:
+    if directory := os.environ.get("FULFILLFLOW_EVIDENCE_DIR"):
+        page.screenshot(path=Path(directory) / filename, full_page=True)
+
+
+@pytest.mark.integration
+async def test_integrated_occurrence_during_delivery(
+    postgres_settings: Settings,
+    postgres_database: Database,
+    postgres_tracking_settings: Settings,
+    postgres_notifications_settings: Settings,
+    postgres_notifications_database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del postgres_notifications_database
+    async with postgres_database.session() as session, session.begin():
+        await AccessService(session, SystemClock()).administer(
+            issuer=str(postgres_settings.oidc_issuer).rstrip("/"),
+            subject=str(uuid5(NAMESPACE_URL, "fulfillflow:v2:operator")),
+            display_name="Marina Lima",
+            role="operator",
+            enabled=True,
+            executor="e2e",
+            reason="Explicit synthetic enablement",
+        )
+    credentials = Path(os.environ["TEST_IDENTITY_CREDENTIALS"])
+    password = json.loads(await asyncio.to_thread(credentials.read_text))["users"]["operator"]
+    jar = tmp_path / "session.json"
+    monkeypatch.setenv("FULFILLFLOW_SESSION_FILE", str(jar))
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    monkeypatch.setenv(
+        "CARRIER_ALPHA_WEBHOOK_SECRET",
+        postgres_tracking_settings.carrier_alpha_webhook_secret.get_secret_value(),
+    )
+    async with _live_application(
+        postgres_settings,
+        postgres_tracking_settings,
+        postgres_notifications_settings,
+        defer_notifications=True,
+    ) as (origin, start_notifications):
+        operator = await asyncio.to_thread(browser_login, origin, "operator", password)
+        await asyncio.to_thread(save_session, jar, origin, operator)
+        headers = await asyncio.to_thread(session_headers, jar, origin)
+        async with AsyncClient(base_url=origin, headers=headers) as client:
+            demo = await prepare(client)
+        shipment = next(s for s in demo["shipments"] if s["carrier_code"] == "carrier-alpha")
+
+        def exercise() -> None:
+            with logged_in_page(origin, "operator", password) as (page, status):
+                assert status == 200
+                page.goto(origin + "/shipments/" + shipment["id"])
+                page.get_by_role("link", name="Abrir ocorrência").click()
+                reason = "Confirmação de entrega na portaria"
+                page.get_by_label("Motivo").fill(reason)
+                page.get_by_label("Descrição").fill(
+                    "Destinatário solicitou a confirmação do recebimento."
+                )
+                page.get_by_role("button", name="Abrir ocorrência").click()
+                page.get_by_role("button", name="Assumir atendimento").click()
+                page.get_by_text("Atendimento assumido.", exact=True).wait_for()
+                page.goto(origin + "/")
+                case = page.get_by_role("link", name=reason)
+                case.wait_for()
+                _capture(page, "01-central.png")
+                case.click()
+                logistics = page.locator("#occurrence-logistics")
+                refresh = logistics.get_by_role("button", name="Atualizar")
+                expect(logistics).to_contain_text("Nenhum evento registrado")
+                note = page.get_by_label("Providência")
+                draft = "A portaria confirmou o recebimento da encomenda."
+                note.fill(draft)
+                operation = page.locator('[data-occurrence-action="notes"] [name="operation_id"]')
+                original_id = operation.input_value()
+                assert (
+                    simulator.main(
+                        [
+                            "--base-url",
+                            origin,
+                            "--carrier",
+                            "carrier-alpha",
+                            "--tracking-code",
+                            shipment["tracking_code"],
+                            "--scenario",
+                            "valid",
+                            "--event-id-prefix",
+                            "central",
+                            "--start-at",
+                            "2026-08-31T12:00:00Z",
+                        ]
+                    )
+                    == 0
+                )
+                refresh.click()
+                expect(logistics).to_contain_text("Pendente")
+                note.focus()
+                start_notifications()
+                expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(
+                    4, timeout=25000
+                )
+                expect(note).to_be_focused()
+                expect(note).to_have_value(draft)
+                expect(operation).to_have_value(original_id)
+                expect(page.get_by_text("Em atendimento", exact=True)).to_be_visible()
+
+                message = logistics.locator("[data-observation-message]")
+                page.route(
+                    "**/occurrences/*/logistics*", lambda route: route.fulfill(status=503), times=1
+                )
+                refresh.click()
+                expect(message).to_contain_text("Consulta indisponível")
+                expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(4)
+                expect(note).to_have_value(draft)
+                refresh.click()
+                expect(message).not_to_contain_text("Consulta indisponível")
+                expect(operation).to_have_value(original_id)
+                page.get_by_role("button", name="Registrar providência").click()
+                page.get_by_text("Providência registrada.", exact=True).wait_for()
+                page.get_by_label("Justificativa").fill(
+                    "Recebimento confirmado com o destinatário."
+                )
+                page.get_by_role("button", name="Encerrar ocorrência").click()
+                page.get_by_text("Ocorrência encerrada.", exact=True).wait_for()
+                expect(page.get_by_text(draft, exact=True)).to_have_count(1)
+                expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(4)
+                api = page.context.request
+                assert (
+                    api.get(origin + "/api/v1/shipments/" + shipment["id"]).json()["status"]
+                    == "DELIVERED"
+                )
+                assert (
+                    api.get(origin + "/api/v1/orders/" + demo["order_id"]).json()["status"]
+                    == "CONFIRMED"
+                )
+                notifications = api.get(
+                    origin + "/api/v1/notifications", params={"shipment_id": shipment["id"]}
+                ).json()
+                assert notifications["total"] == 4
+                for record in notifications["items"]:
+                    row = logistics.get_by_role("row").filter(has_text=record["tracking_event_id"])
+                    expect(row.get_by_role("link", name="SIMULATED")).to_have_attribute(
+                        "href", f"/notifications/{record['id']}"
+                    )
+                _capture(page, "02-detalhe.png")
+                page.context.clear_cookies()
+                refresh.click()
+                expect(message).to_contain_text("Sessão expirada")
+
+        await asyncio.to_thread(exercise)
+
+
 @asynccontextmanager
 async def _live_application(
-    settings: Settings, tracking: Settings, notifications: Settings
-) -> AsyncIterator[str]:
+    settings: Settings,
+    tracking: Settings,
+    notifications: Settings,
+    *,
+    defer_notifications: bool = False,
+) -> AsyncIterator[tuple[str, Callable[[], None]]]:
     port = 19800
     tracking_port = _available_port()
     while tracking_port == port:
@@ -510,6 +666,12 @@ async def _live_application(
     )
     notifications_environment.pop("SESSION_SECRET", None)
     processes: list[subprocess.Popen[str]] = []
+
+    def start_notifications() -> None:
+        processes.append(
+            _start_application(notifications_environment, "fulfillflow.notifications.worker")
+        )
+
     base_url = f"http://localhost:{port}"
     try:
         for env, url in (
@@ -520,14 +682,16 @@ async def _live_application(
             process = await asyncio.to_thread(_start_application, env)
             processes.append(process)
             await _wait_until_ready(process, url)
-        for env in (environment, tracking_environment, notifications_environment):
+        for env in (environment, tracking_environment):
             processes.append(
                 await asyncio.to_thread(
                     _start_application, env, f"fulfillflow.{env['SERVICE_ROLE']}.worker"
                 )
             )
+        if not defer_notifications:
+            await asyncio.to_thread(start_notifications)
         try:
-            yield base_url
+            yield base_url, start_notifications
         except BaseException:
             for process in reversed(processes):
                 if process.poll() is None:
