@@ -3,12 +3,20 @@
   <span>Remessa <strong>{{ panel.shipment.tracking_code }}</strong> · {{ panel.shipment.status|display }}</span>
 </div>
 {% if panel.terminals is none %}
-<p class="alert alert-warning" role="status">Consulta de notificações indisponível. Dados anteriores podem estar desatualizados.</p>
+<p class="alert alert-warning" role="status">Consulta de notificações indisponível. Use Atualizar para consultar novamente. Dados anteriores podem estar desatualizados.</p>
+{% elif panel.incomplete %}
+<p class="alert alert-warning" role="status">Progresso indisponível para alguns eventos. Os dados anteriores podem estar desatualizados. Use Atualizar para consultar novamente.</p>
 {% endif %}
 {% if panel.timeline is none %}
-<p class="alert alert-warning" role="status">Rastreamento indisponível. A última consulta pode estar desatualizada.</p>
+<p class="alert alert-warning" role="status">Rastreamento indisponível. A última consulta pode estar desatualizada. Use Atualizar para tentar novamente.</p>
 <div id="recent-tracking" hx-preserve="true"></div>
 {% if panel.terminals %}
+<p class="mb-1">Resultados disponíveis em Notifications, por evento da remessa</p>
+<ul>
+  {% for item in panel.terminals.values() %}
+  <li><a href="{{ path_for(request, 'web-notification-detail', notification_id=item.id) }}">{{ item.tracking_event_id }} · {{ item.status }}</a></li>
+  {% endfor %}
+</ul>
 <a href="{{ path_for(request, 'web-notifications-list') }}?shipment_id={{ panel.shipment.id }}">Consultar notificações da remessa</a>
 {% endif %}
 {% else %}

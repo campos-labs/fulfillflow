@@ -518,6 +518,7 @@ async def test_integrated_occurrence_during_delivery(
                 case = page.get_by_role("link", name=reason)
                 case.wait_for()
                 _capture(page, "01-central.png")
+                page.clock.install()
                 case.click()
                 logistics = page.locator("#occurrence-logistics")
                 refresh = logistics.get_by_role("button", name="Atualizar")
@@ -548,6 +549,20 @@ async def test_integrated_occurrence_during_delivery(
                 )
                 refresh.click()
                 expect(logistics).to_contain_text("Pendente")
+                message = logistics.locator("[data-observation-message]")
+                expect(message).to_contain_text("Acompanhando")
+                page.clock.fast_forward(31_000)
+                expect(message).to_contain_text("Prazo de consulta encerrado")
+                page.route(
+                    "**/occurrences/*/logistics*", lambda route: route.fulfill(status=403), times=1
+                )
+                refresh.click()
+                expect(message).to_contain_text("Acesso negado")
+                expect(refresh).to_be_enabled()
+                expect(note).to_have_value(draft)
+                expect(operation).to_have_value(original_id)
+                refresh.click()
+                expect(message).to_contain_text("Acompanhando")
                 note.focus()
                 start_notifications()
                 expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(
@@ -558,7 +573,6 @@ async def test_integrated_occurrence_during_delivery(
                 expect(operation).to_have_value(original_id)
                 expect(page.get_by_text("Em atendimento", exact=True)).to_be_visible()
 
-                message = logistics.locator("[data-observation-message]")
                 page.route(
                     "**/occurrences/*/logistics*", lambda route: route.fulfill(status=503), times=1
                 )
@@ -597,9 +611,15 @@ async def test_integrated_occurrence_during_delivery(
                         "href", f"/notifications/{record['id']}"
                     )
                 _capture(page, "02-detalhe.png")
+                cookies = page.context.cookies()
                 page.context.clear_cookies()
                 refresh.click()
                 expect(message).to_contain_text("Sessão expirada")
+                expect(refresh).to_be_enabled()
+                page.context.add_cookies(cookies)
+                refresh.click()
+                expect(message).to_have_text("")
+                expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(4)
 
         await asyncio.to_thread(exercise)
 

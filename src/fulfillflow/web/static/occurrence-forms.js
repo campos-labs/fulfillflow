@@ -37,11 +37,11 @@ document.addEventListener("submit", (event) => {
     });
     panel.addEventListener("htmx:afterRequest", (event) => {
         const status = event.detail.xhr.status;
+        button.disabled = false;
         if (status === 401 || status === 403) {
-            message.textContent = status === 401 ? "Sessão expirada. Entre novamente." : "Acesso negado.";
+            message.textContent = status === 401 ? "Sessão expirada. Entre novamente em outra aba e use Atualizar para consultar." : "Acesso negado.";
             return;
         }
-        button.disabled = false;
         if (!panel.isConnected || expired()) return;
         const pending = panel.querySelector('[data-pending="yes"]');
         if (status !== 200) {

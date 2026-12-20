@@ -27,6 +27,7 @@ from fulfillflow.shipments.schemas import (
     ShipmentSummaryRead,
 )
 
+SUMMARY_SECONDS = 3.0
 _COUNT_PAGE_SIZE = 1
 _RECENT_EVENT_COUNT = 10
 
@@ -120,28 +121,29 @@ async def get_dashboard(
 async def _inbox_summary(
     tracking: TrackingClient,
 ) -> tuple[dict[str, int] | None, list[CarrierEventSummaryRead] | None]:
-    try:
-        recent = await tracking.list_inbox(
-            CarrierEventFilters(), page=1, page_size=_RECENT_EVENT_COUNT
-        )
-    except ServiceProblemError:
-        return None, None
+    recent = None
     counts = {}
     try:
-        for status in InboxStatus:
-            result = await tracking.list_inbox(
-                CarrierEventFilters(status=status), page=1, page_size=_COUNT_PAGE_SIZE
+        # One budget covers the recent page and all status counts together.
+        async with asyncio.timeout(SUMMARY_SECONDS):
+            recent = await tracking.list_inbox(
+                CarrierEventFilters(), page=1, page_size=_RECENT_EVENT_COUNT
             )
-            counts[status.value] = result.total
-    except ServiceProblemError:
-        return None, recent.items
+            for status in InboxStatus:
+                result = await tracking.list_inbox(
+                    CarrierEventFilters(status=status), page=1, page_size=_COUNT_PAGE_SIZE
+                )
+                counts[status.value] = result.total
+    except (ServiceProblemError, TimeoutError):
+        return None, recent.items if recent is not None else None
     return counts, recent.items
 
 
 async def _notification_counts(notifications: NotificationsClient) -> dict[str, int] | None:
     try:
-        counts = await notifications.counts()
-    except ServiceProblemError:
+        async with asyncio.timeout(SUMMARY_SECONDS):
+            counts = await notifications.counts()
+    except (ServiceProblemError, TimeoutError):
         return None
     return {"SIMULATED": counts.simulated, "FAILED": counts.failed}
 
