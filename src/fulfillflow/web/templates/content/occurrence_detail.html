@@ -58,7 +58,7 @@
   </div>
   {% endif %}
 
-  <section id="occurrence-logistics" class="card shadow-sm mb-4"
+  <section id="occurrence-logistics" data-actor="{{ request.state.access_identity.user_id }}" class="card shadow-sm mb-4"
            hx-get="{{ path_for(request, 'web-occurrence-logistics', occurrence_id=occurrence.id) }}"
            hx-trigger="load, click from:#refresh-logistics, observe"
            hx-target="#logistics-result" hx-sync="this:drop" hx-request='{"timeout": 10000}'>

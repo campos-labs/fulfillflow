@@ -37,7 +37,7 @@ from fulfillflow.web.router import (
     _query_error,
     occurrence_list_context,
 )
-from fulfillflow.web.security import verify_csrf
+from fulfillflow.web.security import load_web_session, verify_csrf
 from fulfillflow.web.templating import templates
 
 router = APIRouter(prefix="/occurrences", include_in_schema=False)
@@ -136,7 +136,7 @@ async def logistics(
     return templates.TemplateResponse(
         request=request,
         name="content/occurrence_logistics.html",
-        context={"panel": panel},
+        context={"panel": panel, "csrf_token": load_web_session(request).csrf_token},
         headers={"Cache-Control": "private, no-store"},
     )
 

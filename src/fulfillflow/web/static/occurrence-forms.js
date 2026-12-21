@@ -18,6 +18,10 @@ document.addEventListener("submit", (event) => {
     if (!panel) return;
     const button = panel.querySelector("#refresh-logistics");
     const message = panel.querySelector("[data-observation-message]");
+    const actions = document.querySelectorAll("form[data-occurrence-action]");
+    function allowActions(allowed) {
+        for (const form of actions) form.querySelector("button[type=submit]").disabled = !allowed;
+    }
     let timer;
     let deadline;
     function expired() {
@@ -39,6 +43,7 @@ document.addEventListener("submit", (event) => {
         const status = event.detail.xhr.status;
         button.disabled = false;
         if (status === 401 || status === 403) {
+            allowActions(false);
             message.textContent = status === 401 ? "Sessão expirada. Entre novamente em outra aba e use Atualizar para consultar." : "Acesso negado.";
             return;
         }
@@ -48,6 +53,19 @@ document.addEventListener("submit", (event) => {
             message.textContent = "Consulta indisponível. Use Atualizar para tentar novamente.";
             return;
         }
+        // A login in another tab can replace the session while this draft stays open.
+        const current = panel.querySelector("#logistics-result [data-actor]");
+        if (!current?.dataset.csrf || current.dataset.actor !== panel.dataset.actor) {
+            allowActions(false);
+            message.textContent = "Usuário diferente. Volte à conta original e use Atualizar para retomar o atendimento.";
+            return;
+        }
+        const token = current.dataset.csrf;
+        for (const form of actions) form.elements.csrf_token.value = token;
+        const logout = document.querySelector('form[action="/auth/logout"] [name="csrf_token"]');
+        if (logout) logout.value = token;
+        document.body.setAttribute("hx-headers", JSON.stringify({"X-CSRF-Token": token}));
+        allowActions(true);
         message.textContent = pending ? "Acompanhando notificações por até 30 segundos." : "";
         if (pending) {
             timer = setTimeout(() => {

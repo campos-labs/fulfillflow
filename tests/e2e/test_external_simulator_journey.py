@@ -479,8 +479,18 @@ async def test_integrated_occurrence_during_delivery(
             executor="e2e",
             reason="Explicit synthetic enablement",
         )
+        await AccessService(session, SystemClock()).administer(
+            issuer=str(postgres_settings.oidc_issuer).rstrip("/"),
+            subject=str(uuid5(NAMESPACE_URL, "fulfillflow:v2:viewer")),
+            display_name="Synthetic viewer",
+            role="viewer",
+            enabled=True,
+            executor="e2e",
+            reason="Verify identity changes during editing",
+        )
     credentials = Path(os.environ["TEST_IDENTITY_CREDENTIALS"])
-    password = json.loads(await asyncio.to_thread(credentials.read_text))["users"]["operator"]
+    users = json.loads(await asyncio.to_thread(credentials.read_text))["users"]
+    password = users["operator"]
     jar = tmp_path / "session.json"
     monkeypatch.setenv("FULFILLFLOW_SESSION_FILE", str(jar))
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
@@ -583,7 +593,41 @@ async def test_integrated_occurrence_during_delivery(
                 refresh.click()
                 expect(message).not_to_contain_text("Consulta indisponível")
                 expect(operation).to_have_value(original_id)
-                page.get_by_role("button", name="Registrar providência").click()
+                api = page.context.request
+                original = api.get(origin + "/auth/session").json()["csrf_token"]
+                assert api.post(origin + "/auth/logout", headers={"X-CSRF-Token": original}).ok
+                refresh.click()
+                expect(message).to_contain_text("Sessão expirada")
+                expect(note).to_have_value(draft)
+                save = page.get_by_role("button", name="Registrar providência")
+                expect(save).to_be_disabled()
+
+                def sign_in_again(username: str) -> None:
+                    page.context.clear_cookies()
+                    other = page.context.new_page()
+                    other.goto(origin + "/auth/login")
+                    other.locator('input[name="username"]').fill(username)
+                    other.locator('input[name="password"]').fill(users[username])
+                    other.locator('[type="submit"]').click()
+                    other.wait_for_url(origin + "/")
+                    other.close()
+
+                sign_in_again("viewer")
+                refresh.click()
+                expect(message).to_contain_text("Usuário diferente")
+                expect(save).to_be_disabled()
+                expect(note).to_have_value(draft)
+                sign_in_again("operator")
+                assert api.get(origin + "/auth/session").json()["csrf_token"] != original
+                refresh.click()
+                expect(message).to_have_text("")
+                expect(note).to_have_value(draft)
+                expect(operation).to_have_value(original_id)
+                with page.expect_response(
+                    lambda r: r.url.endswith("/notes") and r.request.method == "POST"
+                ) as saved:
+                    page.get_by_role("button", name="Registrar providência").click()
+                assert saved.value.status < 400
                 page.get_by_text("Providência registrada.", exact=True).wait_for()
                 page.get_by_label("Justificativa").fill(
                     "Recebimento confirmado com o destinatário."
@@ -611,15 +655,6 @@ async def test_integrated_occurrence_during_delivery(
                         "href", f"/notifications/{record['id']}"
                     )
                 _capture(page, "02-detalhe.png")
-                cookies = page.context.cookies()
-                page.context.clear_cookies()
-                refresh.click()
-                expect(message).to_contain_text("Sessão expirada")
-                expect(refresh).to_be_enabled()
-                page.context.add_cookies(cookies)
-                refresh.click()
-                expect(message).to_have_text("")
-                expect(logistics.get_by_text("SIMULATED", exact=True)).to_have_count(4)
 
         await asyncio.to_thread(exercise)
 

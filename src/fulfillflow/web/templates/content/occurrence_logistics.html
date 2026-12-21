@@ -1,4 +1,5 @@
-<div class="d-flex gap-3 flex-wrap mb-2" data-pending="{{ 'yes' if panel.pending else 'no' }}">
+<div data-actor="{{ request.state.access_identity.user_id }}" data-csrf="{{ csrf_token }}"
+     class="d-flex gap-3 flex-wrap mb-2" data-pending="{{ 'yes' if panel.pending else 'no' }}">
   <span>Pedido <strong>{{ panel.order.external_reference }}</strong> · {{ panel.order.status|display }}</span>
   <span>Remessa <strong>{{ panel.shipment.tracking_code }}</strong> · {{ panel.shipment.status|display }}</span>
 </div>
