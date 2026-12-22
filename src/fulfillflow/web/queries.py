@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -26,6 +27,7 @@ from fulfillflow.shipments.schemas import (
     ShipmentSummaryRead,
 )
 
+SUMMARY_SECONDS = 3.0
 _COUNT_PAGE_SIZE = 1
 _RECENT_EVENT_COUNT = 10
 
@@ -59,9 +61,9 @@ class DashboardView:
 
     order_counts: dict[str, int]
     shipment_counts: dict[str, int]
-    inbox_counts: dict[str, int]
+    inbox_counts: dict[str, int] | None
     notification_counts: dict[str, int] | None
-    recent_events: list[CarrierEventSummaryRead]
+    recent_events: list[CarrierEventSummaryRead] | None
 
 
 async def get_order_detail(session: AsyncSession, order_id: UUID) -> OrderDetailView:
@@ -103,36 +105,47 @@ async def get_dashboard(
         )
         shipment_counts[shipment_status.value] = shipment_page.total
 
-    inbox_counts: dict[str, int] = {}
-    for inbox_status in InboxStatus:
-        inbox_page = await tracking.list_inbox(
-            CarrierEventFilters(status=inbox_status),
-            page=1,
-            page_size=_COUNT_PAGE_SIZE,
-        )
-        inbox_counts[inbox_status.value] = inbox_page.total
-
-    notification_counts: dict[str, int] | None = None
-    try:
-        counts = await notifications.counts()
-    except ServiceProblemError:
-        # A failed remote observation does not turn the owner's count into zero.
-        pass
-    else:
-        notification_counts = {"SIMULATED": counts.simulated, "FAILED": counts.failed}
-
-    recent = await tracking.list_inbox(
-        CarrierEventFilters(),
-        page=1,
-        page_size=_RECENT_EVENT_COUNT,
+    # Local services have released their SQL scopes. Neither task uses the Core session.
+    (inbox_counts, recent), notification_counts = await asyncio.gather(
+        _inbox_summary(tracking), _notification_counts(notifications)
     )
     return DashboardView(
         order_counts=order_counts,
         shipment_counts=shipment_counts,
         inbox_counts=inbox_counts,
         notification_counts=notification_counts,
-        recent_events=recent.items,
+        recent_events=recent,
     )
+
+
+async def _inbox_summary(
+    tracking: TrackingClient,
+) -> tuple[dict[str, int] | None, list[CarrierEventSummaryRead] | None]:
+    recent = None
+    counts = {}
+    try:
+        # One budget covers the recent page and all status counts together.
+        async with asyncio.timeout(SUMMARY_SECONDS):
+            recent = await tracking.list_inbox(
+                CarrierEventFilters(), page=1, page_size=_RECENT_EVENT_COUNT
+            )
+            for status in InboxStatus:
+                result = await tracking.list_inbox(
+                    CarrierEventFilters(status=status), page=1, page_size=_COUNT_PAGE_SIZE
+                )
+                counts[status.value] = result.total
+    except (ServiceProblemError, TimeoutError):
+        return None, recent.items if recent is not None else None
+    return counts, recent.items
+
+
+async def _notification_counts(notifications: NotificationsClient) -> dict[str, int] | None:
+    try:
+        async with asyncio.timeout(SUMMARY_SECONDS):
+            counts = await notifications.counts()
+    except (ServiceProblemError, TimeoutError):
+        return None
+    return {"SIMULATED": counts.simulated, "FAILED": counts.failed}
 
 
 async def has_notification_receipt(session: AsyncSession, event_id: UUID) -> bool:

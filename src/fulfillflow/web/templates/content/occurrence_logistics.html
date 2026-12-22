@@ -1,0 +1,69 @@
+<div data-actor="{{ request.state.access_identity.user_id }}" data-csrf="{{ csrf_token }}"
+     class="d-flex gap-3 flex-wrap mb-2" data-pending="{{ 'yes' if panel.pending else 'no' }}">
+  <span>Pedido <strong>{{ panel.order.external_reference }}</strong> · {{ panel.order.status|display }}</span>
+  <span>Remessa <strong>{{ panel.shipment.tracking_code }}</strong> · {{ panel.shipment.status|display }}</span>
+</div>
+{% if panel.terminals is none %}
+<p class="alert alert-warning" role="status">Consulta de notificações indisponível. Use Atualizar para consultar novamente. Dados anteriores podem estar desatualizados.</p>
+{% elif panel.incomplete %}
+<p class="alert alert-warning" role="status">Progresso indisponível para alguns eventos. Os dados anteriores podem estar desatualizados. Use Atualizar para consultar novamente.</p>
+{% endif %}
+{% if panel.timeline is none %}
+<p class="alert alert-warning" role="status">Rastreamento indisponível. A última consulta pode estar desatualizada. Use Atualizar para tentar novamente.</p>
+<div id="recent-tracking" hx-preserve="true"></div>
+{% if panel.terminals %}
+<p class="mb-1">Resultados disponíveis em Notifications, por evento da remessa</p>
+<ul>
+  {% for item in panel.terminals.values() %}
+  <li><a href="{{ path_for(request, 'web-notification-detail', notification_id=item.id) }}">{{ item.tracking_event_id }} · {{ item.status }}</a></li>
+  {% endfor %}
+</ul>
+<a href="{{ path_for(request, 'web-notifications-list') }}?shipment_id={{ panel.shipment.id }}">Consultar notificações da remessa</a>
+{% endif %}
+{% else %}
+<div id="recent-tracking" class="table-responsive">
+  <table class="table align-middle mb-1">
+    <thead><tr><th>Evento</th><th>Estado da remessa</th><th>Resultado</th><th>Notificação</th></tr></thead>
+    <tbody>
+    {% for event in panel.timeline.items %}
+      {% set terminal = panel.terminals.get(event.id) if panel.terminals is not none else none %}
+      {% set progress = panel.progress.get(event.id) %}
+      <tr>
+        <td>{{ event.occurred_at|display }}<br>
+          <a class="small" href="{{ path_for(request, 'web-inbox-detail', inbox_event_id=event.inbox_event_id) }}">{{ event.id }}</a>
+        </td>
+        <td>{{ event.canonical_status|display }}</td>
+        <td>{{ event.application_result|display }}</td>
+        <td>
+        {% if event.application_result != 'APPLIED' %}
+          Não se aplica
+        {% elif terminal or progress %}
+          {% set result = terminal or progress %}
+          <div id="notice-{{ event.id }}">
+            {% if result.status %}
+            <a href="{{ path_for(request, 'web-notification-detail', notification_id=terminal.id if terminal else progress.notification_id) }}">{{ result.status }}</a>
+            {% elif not progress.required %}Não se aplica
+            {% else %}
+              <strong>{{ 'Bloqueada' if 'BLOCKED' in [progress.publication, progress.processing] else 'Pendente' }}</strong>
+              <br><small>{{ progress.publication }} · {{ progress.processing }}</small>
+            {% endif %}
+          </div>
+        {% else %}
+          <div id="notice-{{ event.id }}" hx-preserve="true"></div>
+          <small>Consulta indisponível</small>
+        {% endif %}
+        {% if event.application_result == 'APPLIED' %}
+          <a class="small d-block" href="{{ path_for(request, 'web-notification-status', tracking_event_id=event.id) }}">Ver progresso</a>
+        {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4">Nenhum evento registrado para esta remessa.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if panel.timeline.total > panel.timeline.items|length %}
+<a href="{{ path_for(request, 'web-shipment-tracking', shipment_id=panel.shipment.id) }}">Ver todos os eventos ({{ panel.timeline.total }})</a>
+{% endif %}
+{% endif %}

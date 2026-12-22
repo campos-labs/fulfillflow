@@ -123,6 +123,8 @@ jobs:
               ("tests.api.test_occurrence_api", 1),
               ("tests.integration.test_occurrences", 6),
               ("tests.ui.test_occurrence_ui", 1),
+              ("tests.ui.test_dashboard", 1),
+              ("tests.ui.test_logistics", 2),
               ("test_message_transport", 21),
               ("test_notification_transport", 8),
               ("test_notification_permissions", 4),
@@ -136,7 +138,7 @@ jobs:
               ("test_notification_cutover_cli", 1),
               ("test_notification_core_flow", 4),
               ("test_notifications_http", 10),
-              ("test_external_simulator_journey", 3),
+              ("test_external_simulator_journey", 4),
               ("test_message_operations", 20),
               ("test_result_ordering", 1),
               ("test_worker_dependencies", 8),
@@ -211,6 +213,7 @@ jobs:
           response = httpx.get("http://localhost:8000/", headers=headers)
           response.raise_for_status()
           assert "Operational dashboard" in response.text
+          assert 'id="occurrence-status"' in response.text
           assert httpx.get("http://localhost:8000/api/v1/orders").status_code == 401
           PY
           curl --fail --silent --show-error --dump-header /tmp/bootstrap.headers --output /tmp/bootstrap.css http://127.0.0.1:8000/static/vendor/bootstrap-5.3.8.min.css

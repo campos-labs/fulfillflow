@@ -1,13 +1,17 @@
 {% from "macros/pagination.html" import pagination %}
 <section lang="pt-BR">
   <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    {% if section == 'dashboard' %}
+    <h2 class="h4 mb-0">Ocorrências</h2>
+    {% else %}
     <h1 class="h2 mb-0">Ocorrências</h1>
+    {% endif %}
     {% if request.state.access_identity.role == 'operator' %}
     <a class="btn btn-primary" href="{{ path_for(request, 'web-occurrences-new') }}{% if filters.shipment_id %}?shipment_id={{ filters.shipment_id|urlencode }}{% endif %}">Abrir ocorrência</a>
     {% endif %}
   </div>
 
-  <form class="card card-body shadow-sm mb-3" method="get" action="{{ path_for(request, 'web-occurrences-list') }}">
+  <form class="card card-body shadow-sm mb-3" method="get" action="{{ request.url.path }}">
     <div class="row g-2 align-items-end">
       <div class="col-md-3">
         <label class="form-label" for="occurrence-status">Estado</label>
@@ -28,7 +32,7 @@
       </div>
       <div class="col-md-3 d-flex gap-2">
         <button class="btn btn-outline-primary" type="submit">Filtrar</button>
-        <a class="btn btn-outline-secondary" href="{{ path_for(request, 'web-occurrences-list') }}">Limpar</a>
+        <a class="btn btn-outline-secondary" href="{{ request.url.path }}">Limpar</a>
       </div>
     </div>
   </form>
@@ -44,7 +48,7 @@
             <td>{{ statuses[occurrence.status] }}</td>
             <td>
               {% if occurrence.assignee_id %}
-              <a title="{{ occurrence.assignee_id }}" href="{{ path_for(request, 'web-occurrences-list') }}?assignee_id={{ occurrence.assignee_id }}">{{ names.get(occurrence.assignee_id, occurrence.assignee_id) }}</a>
+              <a title="{{ occurrence.assignee_id }}" href="{{ request.url.path }}?assignee_id={{ occurrence.assignee_id }}">{{ names.get(occurrence.assignee_id, occurrence.assignee_id) }}</a>
               {% else %}Sem responsável{% endif %}
             </td>
             <td><a href="{{ path_for(request, 'web-shipment-detail', shipment_id=occurrence.shipment_id) }}"><code>{{ occurrence.shipment_id }}</code></a></td>

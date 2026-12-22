@@ -33,9 +33,14 @@ no banco não demonstra exactly-once em um provedor externo.
 ## Atendimento de ocorrências
 
 Entre como `operator`, abra uma remessa e selecione **Abrir ocorrência**. Informe
-o motivo, assuma o atendimento, registre uma providência e encerre com
-justificativa. O histórico identifica cada ação. Em **Ocorrências**, filtre por
-estado, responsável ou remessa. A conta `viewer` consulta a mesma jornada.
+o motivo e assuma o atendimento. O responsável pode registrar providências e
+encerrar o caso com justificativa. A conta `viewer` consulta a mesma jornada.
+
+Na página inicial, filtre as ocorrências por estado, responsável ou remessa.
+O detalhe reúne pedido, remessa, rastreamento, progresso das notificações e
+histórico do atendimento. A atualização logística preserva os formulários em
+edição. Em caso de indisponibilidade, consulte novamente após a recuperação.
+O [roteiro da central](docs/DEMO.md) mostra como conferir esse comportamento.
 
 As rotas em `/api/v1/occurrences` usam a sessão e, para escrita, o token CSRF.
 A criação recebe `shipment_id`, `reason`, `description` opcional e `operation_id`.
@@ -338,12 +343,17 @@ autenticado, sem SQL entre serviços nem conexão SQL retida durante a chamada.
 
 A UI usa Jinja2 com HTML server-rendered, Bootstrap e HTMX locais, sem SPA,
 toolchain Node ou dependência de CDN em runtime. A navegação segue Dashboard →
-Orders → Shipments → Inbox → Notifications → Simulator. Requisições
+Orders → Shipments → Ocorrências → Inbox → Notifications → Simulator. Requisições
 HTMX usam as mesmas rotas e casos de uso das páginas completas.
 
 As rotas HTML são:
 
-- `GET /`: dashboard com contagens operacionais e eventos recentes do inbox;
+- `GET /`: ocorrências, contagens operacionais e eventos recentes do inbox;
+- `GET /occurrences`, `GET /occurrences/new` e `GET /occurrences/{id}`: lista,
+  abertura e detalhe integrado do atendimento;
+- `GET /occurrences/{id}/logistics`: fragmento com os cinco eventos mais recentes
+  e suas notificações. **Atualizar** consulta a logística sem alterar o formulário.
+  Pendências iniciam uma observação de até 30 segundos;
 - `GET /orders`, `GET /orders/new`, `POST /orders` e
   `GET /orders/{order_id}`: lista, criação e detalhe composto com Shipments;
 - `POST /orders/{order_id}/confirm` e `POST /orders/{order_id}/cancel`:
@@ -665,7 +675,7 @@ uv run pytest tests/e2e/test_notification_cutover_cli.py -q
 
 ## Documentação
 
-- [Demonstração funcional v1.3](docs/DEMO.md): reprodução, interrupções reais, retomada e capturas; referências históricas preservadas.
+- [Demonstração da central v2.0](docs/DEMO.md), com roteiro de recuperação e referências históricas da linha 1.x.
 - [DESIGN](DESIGN.md): arquitetura-alvo aprovada da v2.0.
 - [RELEASE_PLAN](RELEASE_PLAN.md): registro histórico congelado da v1.3; não orienta incrementos da v2.0.
 - [Ferramenta de benchmark](benchmarks/README.md): datasets, validação e artefatos.
